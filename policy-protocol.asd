@@ -1,5 +1,5 @@
 (defsystem "policy-protocol"
-  :version "0.4.0"
+  :version "0.4.1"
   :description "CLOS policy protocol for cl-stack: permit / forbid / ask, layers, obligations, explained decisions on logic-protocol (Track L)"
   :author "egao1980"
   :license "MIT"
