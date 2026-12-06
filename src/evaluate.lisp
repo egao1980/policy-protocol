@@ -157,20 +157,38 @@ Second value: an alist node → the canonical condition it stands for."
     (rule (%out :winner ?i ?e ?p) :- (%winner ?i ?e ?p))
     (rule (%out :decides ?i ?e ?p) :- (%decides ?i ?e ?p))))
 
-(defun %default-rules (default)
-  `((rule (%decided-by-rule) :- (%effect ?e))
-    (rule (%default ,default) :- (%req-action ?a ?s) (not (%decided-by-rule)))
-    (rule (%out :default ,default 0 0) :- (%default ,default))))
+(defun %default-entries (policy)
+  "POLICY's defaults in the order they are tried: (EFFECT GLOB RULE-OR-NIL)
+for each action-scoped named default, then the default for every action."
+  (append (mapcar (lambda (r) (list (policy-rule-effect r) (policy-rule-action r) r))
+                  (%policy-scoped-defaults policy))
+          (and (policy-default policy)
+               (list (list (policy-default policy) "*" (policy-default-rule policy))))))
+
+(defun %default-rules (entries)
+  "Default K (position in ENTRIES) applies, (%default E K), when no rule
+decided, its glob matches the action, (%default-action K), and no earlier
+default's glob does."
+  (append
+   (list '(rule (%decided-by-rule) :- (%effect ?e)))
+   (loop for (effect glob) in entries
+         for k from 0
+         append (loop for b in (%glob-bodies glob (lambda (s) `(%req-action ?a ,s)))
+                      collect `(rule (%default-action ,k) :- ,@b))
+         collect `(rule (%default ,effect ,k) :- (%default-action ,k) (not (%decided-by-rule))
+                        ,@(loop for j below k collect `(not (%default-action ,j)))))
+   (list '(rule (%out :default ?e ?k 0) :- (%default ?e ?k)))))
 
 (defun %compile-policy (policy)
   "The logic-protocol rule forms for POLICY."
-  (append
-   (loop for r in (policy-rules policy) for i from 0 append (%rule-rules i r))
-   (ecase (policy-combining policy)
-     (:forbid-overrides +forbid-overrides-rules+)
-     (:last-match +last-match-rules+))
-   +combining-rules+
-   (when (policy-default policy) (%default-rules (policy-default policy)))))
+  (let ((entries (%default-entries policy)))
+    (append
+     (loop for r in (policy-rules policy) for i from 0 append (%rule-rules i r))
+     (ecase (policy-combining policy)
+       (:forbid-overrides +forbid-overrides-rules+)
+       (:last-match +last-match-rules+))
+     +combining-rules+
+     (when entries (%default-rules entries)))))
 
 (defun %install-once (policy read write compute)
   "READ's value, or COMPUTE's (run without the lock) stored by WRITE unless
@@ -195,6 +213,9 @@ value. The policy's lock is held only to compare and store."
 
 (defun %rule-vector (policy)
   (%policy-cache policy :rules (lambda () (coerce (policy-rules policy) 'vector))))
+
+(defun %default-vector (policy)
+  (%policy-cache policy :defaults (lambda () (coerce (%default-entries policy) 'vector))))
 
 (defun %has-host-p (policy)
   (%policy-cache policy :host
@@ -258,7 +279,9 @@ program; Lisp maps positions to objects."
                            (t :no-decision)))
              (i (second decides))
              (p (fourth decides))
-             (named-default (and (not decides) default (policy-default-rule policy))))
+             (k (third default))
+             (named-default (and (not decides) default
+                                 (third (aref (%default-vector policy) k)))))
         (values
          (make-instance 'policy-trace
                         :policy policy
@@ -274,7 +297,7 @@ program; Lisp maps positions to objects."
                                       (logic-protocol:explain program `(%applies ,i ,effect ,p)
                                                               :assume facts))
                                      (named-default
-                                      (logic-protocol:explain program `(%default ,effect)
+                                      (logic-protocol:explain program `(%default ,effect ,k)
                                                               :assume facts)))
                         :request request)
          (when (and decides (eq effect :permit))
@@ -377,19 +400,13 @@ POLICY-ERROR."
              (r (find-if (lambda (x) (if (typep rule 'policy-rule)
                                          (eq x rule)
                                          (and (stringp rule) (string= (policy-rule-id x) rule))))
-                         (append (policy-rules policy)
-                                 (and (policy-default-rule policy)
-                                      (list (policy-default-rule policy)))))))
+                         (append (policy-rules policy) (policy-defaults policy)))))
         (when r (setf found r trace tr) (return))))
     (unless found
       (error 'policy-error :policy (and (decision-trace decision)
                                         (trace-policy (first (decision-trace decision))))))
     (when (eq found (trace-rule trace))
       (return-from decision-why-not nil))
-    (when (eq found (policy-default-rule (trace-policy trace)))
-      ;; A named default applies only when no rule decides; one did.
-      (return-from decision-why-not
-        (make-instance 'policy-why-not :rule found :reason :overridden)))
     (let* ((policy (trace-policy trace))
            (program (policy-program policy))
            (facts (%request-facts policy (%decision-request decision)))
@@ -398,6 +415,14 @@ POLICY-ERROR."
                (logic-protocol:holds-p program pattern :assume facts :budget :unlimited))
              (why (reason &optional literal)
                (make-instance 'policy-why-not :rule found :reason reason :literal literal)))
+        (unless i
+          ;; A named default: it applies only when its glob matches the
+          ;; action, no rule decides and no earlier default's glob matches.
+          (return-from decision-why-not
+            (if (holds `(%default-action ,(position found (%default-vector policy)
+                                                    :key #'third)))
+                (why :overridden)
+                (why :action))))
         (cond ((not (holds `(%action ,i))) (why :action))
               ((not (holds `(%resource ,i ?p))) (why :resource))
               ((and (policy-rule-condition found) (not (holds `(%holds ,i 0))))

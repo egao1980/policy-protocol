@@ -8,10 +8,13 @@
 ;;;   NAME     a symbol (policy name: its SYMBOL-NAME downcased) or a string.
 ;;;   OPTIONS  a plist: :combining (:forbid-overrides | :last-match), :default
 ;;;            (:permit | :ask | :forbid, or a named default (EFFECT :id ID
-;;;            :feedback TEXT), model.lisp). Unknown option or bad value:
-;;;            POLICY-SYNTAX-ERROR with USE-VALUE (the option's value).
-;;;   BODY     rules (model.lisp), and at most one (default EFFECT), which is
-;;;            the same as the :default option (both given: syntax error).
+;;;            :for-action GLOB :feedback TEXT), or a list of these whose
+;;;            first is a named default, model.lisp). Unknown option or bad
+;;;            value: POLICY-SYNTAX-ERROR with USE-VALUE (the option's value).
+;;;   BODY     rules (model.lisp), and (default D) clauses: one is the same
+;;;            as the :default option D, several the same as :default with
+;;;            the list of their Ds (option and clauses both given: syntax
+;;;            error).
 ;;; Heads (DEFPOLICY, PERMIT, ASK, FORBID, DEFAULT, NOT, AND, OR) are compared
 ;;; by SYMBOL-NAME, so a form read in any package works.
 ;;;
@@ -21,7 +24,10 @@
 ;;;             :when CONDITION-OR-NIL :obligations (OBLIGATION...)
 ;;;             :feedback STRING-OR-NIL) ...))
 ;;; with DEFAULT NIL, an effect keyword, or for a named default
-;;; (:id ID :effect EFFECT :feedback STRING-OR-NIL), and PATTERN, CONDITION
+;;; (:id ID :effect EFFECT :feedback STRING-OR-NIL); with action-scoped
+;;; defaults, the list of the named defaults in the order they are tried,
+;;; each (:id ID :effect EFFECT :for-action GLOB :feedback STRING-OR-NIL),
+;;; followed by the plain effect keyword for every action, if any. PATTERN, CONDITION
 ;;; and OBLIGATION canonical (model.lisp). Only strings, integers, NIL and
 ;;; the protocol's own keywords occur in it.
 ;;;
@@ -295,26 +301,73 @@ POLICY-SYNTAX-ERROR), with USE-VALUE: a replacement, checked again."
       v
       (%syntax-error v "the combining mode is :FORBID-OVERRIDES or :LAST-MATCH")))
 
+(defclass %named-default (policy-rule) ()
+  (:documentation "A named default made by %CHECK-DEFAULT; its ACTION is the
+:for-action glob."))
+
 (defun %check-default (v)
-  "NIL, an effect keyword, or a named default: a POLICY-RULE (from another
-policy) or a rule form (EFFECT [:id ID] [:feedback STRING]) → a POLICY-RULE
-that applies to every action and resource."
+  "NIL, an effect keyword, or a named default: a POLICY-RULE (a named default
+from another policy, or a rule on every action and resource) or a rule form
+(EFFECT [:id ID] [:for-action GLOB] [:feedback STRING]) → a POLICY-RULE whose
+action is the glob (default \"*\")."
   (cond ((member v '(nil :permit :ask :forbid)) v)
+        ((typep v '%named-default) v)
         ((typep v 'policy-rule)
          (if (and (equal (policy-rule-action v) "*") (equal (policy-rule-resource v) "*")
                   (null (policy-rule-condition v)) (null (policy-rule-obligations v)))
              v
-             (%syntax-error v "a named default has only an effect, an id and feedback")))
+             (%syntax-error v "a named default has only an effect, an id, :for-action and feedback")))
         ((and (consp v) (%proper-list-p v) (%effect-keyword (first v)))
+         (unless (evenp (length (rest v)))
+           (%syntax-error v "a key has no value"))
          (loop for (k nil) on (rest v) by #'cddr
-               do (unless (member k '(:id :feedback))
-                    (%syntax-error v "a named default takes only :id and :feedback, not ~S" k)))
-         (destructuring-bind (&key id effect action resource feedback form &allow-other-keys)
-             (%parse-rule v)
-           (make-instance 'policy-rule :id (or id "default") :effect effect
-                                       :action action :resource resource
-                                       :feedback feedback :form form)))
-        (t (%syntax-error v "the default is :PERMIT, :ASK, :FORBID, NIL or (EFFECT :id ID :feedback TEXT)"))))
+               do (unless (member k '(:id :for-action :feedback))
+                    (%syntax-error v "a named default takes only :id, :for-action and :feedback, not ~S" k)))
+         (let ((glob (getf (rest v) :for-action "*")))
+           (unless (stringp glob)
+             (%syntax-error v ":for-action must be a string (an action glob)"))
+           (destructuring-bind (&key id effect resource feedback &allow-other-keys)
+               (%parse-rule (cons (first v)
+                                  (loop for (k x) on (rest v) by #'cddr
+                                        unless (eq k :for-action) append (list k x))))
+             (make-instance '%named-default
+                            :id (or id (if (string= glob "*")
+                                           "default"
+                                           (format nil "default-~A" glob)))
+                            :effect effect :action glob :resource resource
+                            :feedback feedback :form v))))
+        (t (%syntax-error v "the default is :PERMIT, :ASK, :FORBID, NIL, (EFFECT :id ID :for-action GLOB :feedback TEXT) or a list of them"))))
+
+(defun %default-list-p (v)
+  "Is V a list of defaults rather than one default? One named default is
+(EFFECT KEY VALUE ...); anything else that is a non-empty proper list is a
+list of defaults."
+  (and (consp v) (%proper-list-p v)
+       (not (and (%effect-keyword (first v))
+                 (evenp (length (rest v)))
+                 (loop for k in (rest v) by #'cddr always (keywordp k))))))
+
+(defun %check-defaults (v)
+  "V checked as a default (%CHECK-DEFAULT) or a list of them → (EVERY .
+SCOPED): EVERY the default for every action (NIL, an effect keyword or a
+POLICY-RULE), SCOPED the action-scoped named defaults in order."
+  (let ((every nil) (every-given nil) (scoped '()))
+    (dolist (d (mapcar #'%check-default (if (%default-list-p v) v (list v))))
+      (cond ((null d))
+            ((and (typep d 'policy-rule) (not (equal (policy-rule-action d) "*")))
+             (when (find (policy-rule-action d) scoped :key #'policy-rule-action :test #'string=)
+               (%syntax-error v "two defaults for action ~S" (policy-rule-action d)))
+             (push d scoped))
+            (every-given
+             (%syntax-error v "more than one default for every action"))
+            (t (setf every d every-given t))))
+    (setf scoped (nreverse scoped))
+    (let ((ids (mapcar #'policy-rule-id
+                       (append scoped (and (typep every 'policy-rule) (list every))))))
+      (loop for (id . more) on ids
+            do (when (member id more :test #'string=)
+                 (%syntax-error v "duplicate default id ~S" id))))
+    (cons every scoped)))
 
 (defun %check-name (v)
   (cond ((null v) nil)
@@ -326,21 +379,24 @@ that applies to every action and resource."
   (let* ((name (%checked-option name #'%check-name))
          (combining (%checked-option combining #'%check-combining))
          (rules (%parse-rules rule-forms :parse parse))
-         (default (%checked-option
-                   default
-                   (lambda (v)
-                     (let ((d (%check-default v)))
-                       (when (and (typep d 'policy-rule)
-                                  (find (policy-rule-id d) rules
-                                        :key #'policy-rule-id :test #'string=))
-                         (%syntax-error v "the default's id ~S is a rule's id"
-                                        (policy-rule-id d)))
-                       d)))))
+         (defaults (%checked-option
+                    default
+                    (lambda (v)
+                      (let ((d (%check-defaults v)))
+                        (dolist (r (append (list (car d)) (cdr d)))
+                          (when (and (typep r 'policy-rule)
+                                     (find (policy-rule-id r) rules
+                                           :key #'policy-rule-id :test #'string=))
+                            (%syntax-error v "the default's id ~S is a rule's id"
+                                           (policy-rule-id r))))
+                        d))))
+         (default (car defaults)))
     (make-instance 'policy :name name :combining combining
                            :default (if (typep default 'policy-rule)
                                         (policy-rule-effect default)
                                         default)
                            :default-rule (and (typep default 'policy-rule) default)
+                           :scoped-defaults (cdr defaults)
                            :rules rules)))
 
 ;;; Front functions
@@ -364,18 +420,23 @@ per option (conditions.lisp)."
                       (use-value (value)
                         :report "Ignore this option."
                         (declare (ignore value)))))))
-      (dolist (item body)
-        (if (and (consp item) (%head-p (first item) "DEFAULT"))
-            (let ((effect (if (and (%proper-list-p item) (= (length item) 2))
-                              (second item)
-                              (restart-case (%syntax-error item "expected (default EFFECT)")
-                                (use-value (value) :report "Use this default effect." value)))))
-              (if default-given
-                  (setf default
-                        (restart-case (%syntax-error item "the default is given twice")
-                          (use-value (value) :report "Use this default effect." value)))
-                  (setf default effect default-given t)))
-            (push item rules)))
+      (let ((body-defaults '()))
+        (dolist (item body)
+          (if (and (consp item) (%head-p (first item) "DEFAULT"))
+              (let ((effect (if (and (%proper-list-p item) (= (length item) 2))
+                                (second item)
+                                (restart-case (%syntax-error item "expected (default EFFECT)")
+                                  (use-value (value) :report "Use this default effect." value)))))
+                (if (and default-given (null body-defaults))
+                    (setf default
+                          (restart-case (%syntax-error item "the default is given twice")
+                            (use-value (value) :report "Use this default effect." value)))
+                    ;; Several (default ...) clauses: a list of defaults
+                    ;; (action-scoped ones and one for every action).
+                    (push effect body-defaults)))
+              (push item rules)))
+        (when body-defaults
+          (setf default (if (rest body-defaults) (reverse body-defaults) (first body-defaults)))))
       (%build-policy name combining default (nreverse rules)))))
 
 (defun make-policy (&key name (combining :forbid-overrides) default rules)
@@ -409,11 +470,20 @@ Anything else signals POLICY-SYNTAX-ERROR."
   (check-type policy policy)
   (list :name (policy-name policy)
         :combining (policy-combining policy)
-        :default (let ((d (policy-default-rule policy)))
-                   (if d
-                       (list :id (policy-rule-id d) :effect (policy-rule-effect d)
-                             :feedback (policy-rule-feedback d))
-                       (policy-default policy)))
+        :default (let ((d (policy-default-rule policy))
+                       (scoped (%policy-scoped-defaults policy)))
+                   (flet ((entry (r)
+                            (list :id (policy-rule-id r) :effect (policy-rule-effect r)
+                                  :for-action (policy-rule-action r)
+                                  :feedback (policy-rule-feedback r))))
+                     (cond (scoped
+                            (append (mapcar #'entry scoped)
+                                    (cond (d (list (entry d)))
+                                          ((policy-default policy)
+                                           (list (policy-default policy))))))
+                           (d (list :id (policy-rule-id d) :effect (policy-rule-effect d)
+                                    :feedback (policy-rule-feedback d)))
+                           (t (policy-default policy)))))
         :rules (mapcar (lambda (r)
                          (list :id (policy-rule-id r)
                                :effect (policy-rule-effect r)

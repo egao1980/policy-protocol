@@ -33,8 +33,10 @@
 ;;;          "name"       string, optional
 ;;;          "combining"  "forbid-overrides" (default) | "last-match"
 ;;;          "default"    "permit" | "ask" | "forbid", or a named default
-;;;                       {"effect": E, "id": ID, "feedback": TEXT} (id and
-;;;                       feedback optional), optional
+;;;                       {"effect": E, "id": ID, "for-action": GLOB,
+;;;                       "feedback": TEXT} (all but effect optional), or an
+;;;                       array of these (several defaults, model.lisp:
+;;;                       ACTION-SCOPED DEFAULTS), optional
 ;;;          "rules"      array of rule objects (TOML: [[rules]] tables):
 ;;;             "effect"       "permit" | "ask" | "forbid"   (required)
 ;;;             "id"           string
@@ -307,6 +309,25 @@ Shared or circular structure (#n= #n#): :CIRCULAR."
       (unless effect (fail "\"effect\" is required"))
       (append (list effect) id action resource when obligations feedback))))
 
+(defun %data-default-form (v)
+  "One data default as a DSL default: an effect string → the keyword; an
+object {effect, id, for-action, feedback} → a named default form."
+  (if (%data-object-p v)
+      (let ((glob (%data-get v "for-action")))
+        (append (%data-rule-form (if (hash-table-p v)
+                                     (let ((h (make-hash-table :test 'equal)))
+                                       (maphash (lambda (k x)
+                                                  (unless (equal k "for-action")
+                                                    (setf (gethash k h) x)))
+                                                v)
+                                       h)
+                                     (remove "for-action" v :key #'car :test #'equal)))
+                (and (member "for-action" (%data-keys v) :test #'equal)
+                     (list :for-action glob))))
+      (or (cdr (assoc v '(("permit" . :permit) ("ask" . :ask) ("forbid" . :forbid))
+                      :test #'equal))
+          v)))
+
 (defun %data-rule-with-restarts (data)
   "One data rule with SKIP-RULE and USE-VALUE (a replacement: a rule object,
 a DSL rule form or a POLICY-RULE, checked again). → a parse or :SKIP."
@@ -347,13 +368,12 @@ string keys, vectors or lists for arrays). TEXT is the source, for errors."
               ((equal key "default")
                (setf default
                      (%data-option v (lambda (v)
-                                       (%check-default
-                                        (if (%data-object-p v)
-                                            (%data-rule-form v) ; a named default
-                                            (or (cdr (assoc v '(("permit" . :permit) ("ask" . :ask)
-                                                                ("forbid" . :forbid))
-                                                            :test #'equal))
-                                                v)))))))
+                                       (if (and (%data-array-p v) (not (%data-object-p v)))
+                                           ;; A list of defaults: checked as one
+                                           ;; :default list by %BUILD-POLICY.
+                                           (let ((l (map 'list #'%data-default-form v)))
+                                             (if (rest l) l (first l)))
+                                           (%check-default (%data-default-form v)))))))
               ((equal key "rules")
                (setf rules (%data-option v (lambda (v)
                                              (if (%data-array-p v)
@@ -388,6 +408,7 @@ from text hold only strings, integers and keywords."
                                 :combining (policy-combining policy)
                                 :default (policy-default policy)
                                 :default-rule (policy-default-rule policy)
+                                :scoped-defaults (%policy-scoped-defaults policy)
                                 :rules rules))))
 
 (defun load-policy (source &key format)
