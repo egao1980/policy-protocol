@@ -72,7 +72,10 @@ return NIL; else return the string."
 ;;; POLICY-PROOF-TEXT: a decision's proof in policy terms (rule ids, the
 ;;; request's action and resources, conditions in the surface form above),
 ;;; one line per proof step, each premise indented two spaces under the step
-;;; it supports. Lines:
+;;; it supports. Under a rule: the action match, the resource match, then the
+;;; condition. A step that restates its parent's condition (a lone conjunct,
+;;; a comparison under its leaf) is left out: each condition prints once.
+;;; Lines:
 ;;;   rule ID (EFFECT) applies to resource "R"
 ;;;   action "A" matches rule ID's action "GLOB"
 ;;;   resource "R" matches rule ID's resource pattern PATTERN
@@ -174,20 +177,47 @@ return NIL; else return the string."
 (defun %indent (s depth)
   (write-string (make-string (* 2 depth) :initial-element #\Space) s))
 
+(defun %fact-of (proof) (logic-protocol:proof-fact proof))
+
+(defun %same-condition-p (policy parent child)
+  "CHILD restates PARENT's condition: a lone conjunct under the whole one,
+or a comparison under its leaf."
+  (let ((pf (%fact-of parent)) (cf (%fact-of child)))
+    (and (eq (first pf) '%holds)
+         (member (first cf) '(%holds %cmp))
+         (eql (second pf) (second cf))
+         (string= (%node-text policy (second pf) (third pf))
+                  (if (eq (first cf) '%cmp)
+                      (%cmp-text policy (second cf) (third cf))
+                      (%node-text policy (second cf) (third cf)))))))
+
+(defun %write-premises (policy request proof s depth)
+  "PROOF's premises, negations and checks at DEPTH. A premise restating
+PROOF's condition is spliced in; (%action I) shows once, before the
+resource match, as its sibling."
+  (let ((kind (first (%fact-of proof))))
+    (dolist (p (logic-protocol:proof-premises proof))
+      (let ((pk (first (%fact-of p))))
+        (cond ((and (member kind '(%holds %cmp %resource)) (eq pk '%action)))
+              ((%same-condition-p policy proof p)
+               (%write-premises policy request p s depth))
+              (t
+               (when (and (eq kind '%applies) (eq pk '%resource))
+                 (dolist (a (logic-protocol:proof-premises p))
+                   (when (eq (first (%fact-of a)) '%action)
+                     (%write-proof policy request a s depth))))
+               (%write-proof policy request p s depth)))))
+    (dolist (n (logic-protocol:proof-negated proof))
+      (%indent s depth)
+      (write-line (%negated-line policy request n) s))
+    (dolist (b (logic-protocol:proof-builtins proof))
+      (%indent s depth)
+      (format s "check ~A~%" (%builtin-text b)))))
+
 (defun %write-proof (policy request proof s depth)
   (%indent s depth)
-  (write-line (%proof-line policy request (logic-protocol:proof-fact proof)) s)
-  (dolist (p (logic-protocol:proof-premises proof))
-    ;; (%action I) gates every condition leaf; it shows under %resource.
-    (unless (and (member (first (logic-protocol:proof-fact proof)) '(%holds %cmp))
-                 (eq (first (logic-protocol:proof-fact p)) '%action))
-      (%write-proof policy request p s (1+ depth))))
-  (dolist (n (logic-protocol:proof-negated proof))
-    (%indent s (1+ depth))
-    (write-line (%negated-line policy request n) s))
-  (dolist (b (logic-protocol:proof-builtins proof))
-    (%indent s (1+ depth))
-    (format s "check ~A~%" (%builtin-text b))))
+  (write-line (%proof-line policy request (%fact-of proof)) s)
+  (%write-premises policy request proof s (1+ depth)))
 
 (defun policy-proof-text (decision &optional stream)
   "DECISION's proof (or a POLICY-TRACE's) in policy terms, as text (see

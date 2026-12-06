@@ -6,6 +6,11 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.4.1
+
+- `policy-proof-text` (#12): a condition prints once. A lone comparison or atom shows the whole-condition line, then its fact and check.
+- The action match is now a sibling of the resource match, printed before it.
+
 ### 0.4.0
 
 - Action-scoped named defaults (#10): `(default (forbid :id "method-not-allowed" :for-action "method" :feedback "..."))`, several per policy. First default whose glob matches the action applies, else the default for every action, else no decision. A default for one action never fires for another.

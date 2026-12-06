@@ -68,3 +68,64 @@
   (testing "shared or circular structure is refused"
     (ok (signals (load-policy "(defpolicy p () . #1=((permit) . #1#))") 'policy-syntax-error))
     (ok (signals (load-policy "(defpolicy p () #1=(permit :action \"a\") #1#)") 'policy-syntax-error))))
+
+;;; #12: each condition prints once; the action match is the resource
+;;; match's sibling.
+
+(defun proof-lines (decision)
+  (split-lines (policy-proof-text decision)))
+
+(deftest proof-text-exact-shape
+  (testing "a lone threshold prints once"
+    (let ((p (load-policy "(defpolicy tasks (:combining :last-match)
+  (permit :id \"spawn\" :action \"Task\")
+  (ask :id \"busy\" :action \"Task\" :when (>= (in-progress client) 3)))")))
+      (ok (equal '("rule busy (ask) applies to resource \"job\""
+                   "  action \"Task\" matches rule busy's action \"Task\""
+                   "    request action \"Task\""
+                   "  resource \"job\" matches rule busy's resource pattern \"*\""
+                   "    request resource \"job\""
+                   "  rule busy's condition holds: (>= (in-progress client) 3)"
+                   "    context fact (in-progress client 4)"
+                   "    check (>= 4 3)")
+                 (proof-lines (decide p (list :action "Task" :resource "job"
+                                              :context '((in-progress client 4)))))))))
+  (testing "a lone atom prints once"
+    (ok (equal '("rule rule-0 (permit) applies to resource \"make test\""
+                 "  action \"bash\" matches rule rule-0's action \"bash\""
+                 "    request action \"bash\""
+                 "  resource \"make test\" matches rule rule-0's resource pattern \"*\""
+                 "    request resource \"make test\""
+                 "  rule rule-0's condition holds: (sandbox confined)"
+                 "    context fact (sandbox confined)")
+               (proof-lines (decide (plan-mode) (req "bash" "make test" '((sandbox :confined))))))))
+  (testing "a conjunction shows each part once"
+    (ok (equal '("rule rule-2 (forbid) applies to resource \"make\""
+                 "  action \"bash\" matches rule rule-2's action \"bash\""
+                 "    request action \"bash\""
+                 "  resource \"make\" matches rule rule-2's resource pattern \"*\""
+                 "    request resource \"make\""
+                 "  rule rule-2's condition holds: (and (setting sandbox.failifunavailable) (not (sandbox confined)))"
+                 "    (setting sandbox.failifunavailable) holds"
+                 "      context fact (setting sandbox.failifunavailable)"
+                 "    (not (sandbox confined)) holds"
+                 "      no context fact (sandbox confined)")
+               (proof-lines (decide (plan-mode) (req "bash" "make" '((setting :sandbox.failIfUnavailable))))))))
+  (testing "no condition; a resource glob"
+    (ok (equal '("rule git (permit) applies to resource \"git log\""
+                 "  action \"bash\" matches rule git's action \"bash\""
+                 "    request action \"bash\""
+                 "  resource \"git log\" matches rule git's resource pattern \"git *\""
+                 "    request resource \"git log\""
+                 "    check (glob \"git *\" \"git log\")")
+               (proof-lines (decide (policy-of :forbid-overrides
+                                               '(permit :id "git" :action "bash" :resource "git *"))
+                                    (req "bash" "git log")))))))
+
+(deftest proof-text-scoped-default-shape
+  (ok (equal '("no rule decided; default method-not-allowed (forbid) applies"
+               "  action \"method\" matches default method-not-allowed's action \"method\""
+               "    request action \"method\""
+               "  no rule decided the request"
+               "  action \"method\" does not match default origin-not-allowed's action \"origin\"")
+             (proof-lines (decide (cors-like) (req "method" "DELETE"))))))
