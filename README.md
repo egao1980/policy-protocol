@@ -6,6 +6,13 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.3.0
+
+- Thread safe: one policy (plain or layered) may be evaluated from many threads at once. Needs logic-protocol 0.3.0 (side-effect-free `:assume`); tests pin logic-backend-datalog 0.3.0 (#2).
+- First compile and caches install under a per-policy lock, never held while the backend runs; the `defpolicy` registry and sexp read packages are locked too.
+- `:budget` is per layer: a request on N layers may take N times the budget. Documented in `src/model.lisp`.
+- Depends on `bordeaux-threads`.
+
 ### 0.2.0
 
 - `(:exact "s")` resource pattern, JSON `{"exact": "s"}`: `*`, `?`, `\` are plain characters (#6).

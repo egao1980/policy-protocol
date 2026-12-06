@@ -159,13 +159,24 @@
 ;;; EVALUATION is on logic-protocol: a policy compiles once (POLICY-PROGRAM,
 ;;; on first use, with logic-protocol:*LOGIC-BACKEND*) to a program in the
 ;;; analysable subset (stratified Datalog, built-ins =, /=, <, <=, >, >=,
-;;; glob, prefix only). Each request is evaluated with :ASSUME (the request's facts hold
-;;; for that call only), so the program is never rebuilt or changed by a
-;;; request: same object, same base facts afterwards. EVALUATE-POLICY's
-;;; :BUDGET (a logic-protocol budget designator) bounds the request's logic
-;;; work (not the one-time compilation); LOGIC-BUDGET-EXCEEDED and
-;;; LOGIC-NO-BACKEND propagate with their restarts (CONTINUE finishes the
-;;; evaluation with the right decision).
+;;; glob, prefix only). Each request is evaluated with :ASSUME (the
+;;; request's facts hold for that call only), so the program is never
+;;; rebuilt or changed by a request: same object, same base facts afterwards. EVALUATE-POLICY's
+;;; :BUDGET (a logic-protocol budget designator) bounds each LAYER's query,
+;;; not the request as a whole: a request on N layers may take up to N times
+;;; BUDGET (logic-protocol meters one call; a layer is one call). The
+;;; one-time compilation and the deciding rule's proof are not metered.
+;;; LOGIC-BUDGET-EXCEEDED and LOGIC-NO-BACKEND propagate with their
+;;; restarts (CONTINUE finishes the evaluation with the right decision).
+;;;
+;;; THREADS. One policy (plain or layered) may be evaluated from many
+;;; threads at once: EVALUATE-POLICY, DECISION-WHY-NOT, POLICY-EXPLAIN,
+;;; POLICY-PROOF-TEXT. Requests only read the shared program (:ASSUME is
+;;; side-effect free from logic-protocol 0.3.0). The first use compiles the
+;;; program; threads that race may each compile, and all get the first one
+;;; stored. DEFPOLICY, FIND-POLICY and LOAD-POLICY are safe too. No lock is
+;;; held while the logic backend or caller code runs. Building a policy and
+;;; evaluating it are separate: a policy is never changed after it is made.
 
 (defvar *policy-obligations* '(:run)
   "Obligation kinds (names) the caller honours: the default of
@@ -186,7 +197,9 @@ feedback; action and resource \"*\"), or NIL.")
    (program :initform nil :accessor %policy-program
             :documentation "The compiled logic-protocol program, or NIL until first use.")
    (extra :initform nil :accessor %policy-extra
-          :documentation "Free for the implementation (caches)."))
+          :documentation "Free for the implementation (caches).")
+   (lock :initform (bt2:make-lock :name "policy") :reader %policy-lock
+         :documentation "Guards PROGRAM and EXTRA while they are first set."))
   (:documentation "One policy layer: rules, a combining mode, an optional default."))
 
 (defmethod print-object ((p policy) stream)

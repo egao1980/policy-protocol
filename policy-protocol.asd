@@ -1,9 +1,9 @@
 (defsystem "policy-protocol"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "CLOS policy protocol for cl-stack: permit / forbid / ask, layers, obligations, explained decisions on logic-protocol (Track L)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "logic-protocol" "0.1.0"))
+  :depends-on ((:version "logic-protocol" "0.3.0") "bordeaux-threads")
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -24,10 +24,10 @@
   :components ((:file "settings")))
 
 (defsystem "policy-protocol/tests"
-  :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost, exact patterns, named defaults, thresholds, proof text"
+  :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost, exact patterns, named defaults, thresholds, proof text, many threads on one policy"
   :depends-on ("policy-protocol" "policy-protocol/settings"
-               (:version "logic-backend-datalog" "0.1.0")
-               "json-backend-jzon" "toml-backend-tomlet" "rove")
+               (:version "logic-backend-datalog" "0.3.0")
+               "json-backend-jzon" "toml-backend-tomlet" "bordeaux-threads" "rove")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -46,7 +46,8 @@
                (:file "exact-test")
                (:file "default-rule-test")
                (:file "threshold-test")
-               (:file "proof-text-test"))
+               (:file "proof-text-test")
+               (:file "concurrency-test"))
   :perform (test-op (o c)
              ;; Policies evaluate on the default Datalog backend.
              (let ((ok (progv (list (find-symbol* :*logic-backend* :logic-protocol))

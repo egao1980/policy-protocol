@@ -104,24 +104,27 @@
 
 ;;; :sexp
 
-(defvar *%sexp-readtable* nil)
+(defvar *%sexp-readtable*
+  (let ((rt (copy-readtable nil)))
+    (set-dispatch-macro-character
+     #\# #\S (lambda (stream char arg)
+               (declare (ignore char arg))
+               (error 'reader-error :stream stream))
+     rt)
+    rt)
+  "The standard readtable with #S refused (it would call a constructor).
+Made once at load; reading never changes it, so threads share it.")
 
-(defun %sexp-readtable ()
-  "The standard readtable with #S refused (it would call a constructor)."
-  (or *%sexp-readtable*
-      (setf *%sexp-readtable*
-            (let ((rt (copy-readtable nil)))
-              (set-dispatch-macro-character
-               #\# #\S (lambda (stream char arg)
-                         (declare (ignore char arg))
-                         (error 'reader-error :stream stream))
-               rt)
-              rt))))
+(defun %sexp-readtable () *%sexp-readtable*)
+
+(defvar *%package-lock* (bt2:make-lock :name "policy read packages")
+  "Makes finding a free name and making the package one step.")
 
 (defun %temporary-package ()
-  (loop for name = (symbol-name (gensym "POLICY-PROTOCOL-READ-"))
-        unless (find-package name)
-          return (make-package name :use '("COMMON-LISP"))))
+  (bt2:with-lock-held (*%package-lock*)
+    (loop for name = (symbol-name (gensym "POLICY-PROTOCOL-READ-"))
+          unless (find-package name)
+            return (make-package name :use '("COMMON-LISP")))))
 
 (defun %foreign-symbol (form package)
   "A symbol in FORM whose home is not PACKAGE, KEYWORD or COMMON-LISP, or NIL."
