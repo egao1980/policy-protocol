@@ -9,15 +9,18 @@
 ;;; request resource by its position P.
 ;;;
 ;;; Request facts (only ever :ASSUMEd):
-;;;   (%req-action RAW SLASHED)          SLASHED: backslashes → slashes
+;;;   (%req-action RAW SLASHED)          SLASHED: backslashes → slashes (the
+;;;                                      globs read SLASHED; most actions have
+;;;                                      none, so the value shows twice)
 ;;;   (%req-resource P RAW SLASHED)
 ;;;   (%ctx "rel" arg...)                each context fact, names normalized
 ;;;   (%req-host-suffix P SUF)           SUF: the text after each "." of RAW
 ;;;                                      (only for policies with a :host rule)
 ;;; Per rule I: (%action I), (%resource I P), (%holds I N) for condition node
 ;;; N (0 = the whole condition, 1..k = its top-level conjuncts in order),
-;;; (%applies I E P). Combining (fixed per mode) derives (%winner I E P),
-;;; (%res-effect P E), (%effect E), (%decides I E P) and (%default D); one
+;;; (%applies I E P); a comparison leaf N also derives (%cmp I N).
+;;; Combining (fixed per mode) derives (%winner I E P), (%res-effect P E),
+;;; (%effect E), (%decides I E P) and (%default D); one
 ;;; output relation (%out TAG A B C) makes each layer's evaluation a single
 ;;; QUERY. Every derived fact depends positively on a request fact, so the
 ;;; model is empty at rest; negation only reads lower strata, for every
@@ -63,15 +66,25 @@ request string to the request atom."
                        `(((%req-resource ?p ?r ,p))
                          ((%req-resource ?p ?r ?s) (prefix ,(concatenate 'string p "/") ?s))))))
           (:host `(((%req-resource ?p ,arg ?s))
-                   ((%req-host-suffix ?p ,arg))))))))
+                   ((%req-host-suffix ?p ,arg))))
+          (:exact `(((%req-resource ?p ,arg ?s))))))))
+
+(defun %comparison-builtin (op)
+  "The logic-protocol built-in symbol for canonical comparison OP."
+  (ecase op (:< '<) (:<= '<=) (:> '>) (:>= '>=) (:= '=)))
 
 (defun %condition-rules (i conjuncts)
   "Rules for (%holds I N): node 0 is the AND of nodes 1..k (the CONJUNCTS,
 canonical); inner nodes are numbered after k. Negation is pushed down to the
-%ctx leaves, each gated by (%action I)."
+leaves, each gated by (%action I). A comparison leaf (OP (REL ARG...) N)
+goes through (%cmp I N): some context fact (REL ARG... V) with V OP N.
+Second value: an alist node → the canonical condition it stands for."
   (let ((next (1+ (length conjuncts)))
-        (out '()))
+        (out '())
+        (nodes '()))
     (labels ((node (c neg id)
+               (unless (eq (first c) :not)
+                 (push (cons id (if neg (list :not c) c)) nodes))
                (case (and (keywordp (first c)) (first c))
                  (:not (node (second c) (not neg) id))
                  ((:and :or)
@@ -83,6 +96,14 @@ canonical); inner nodes are numbered after k. Negation is pushed down to the
                               out)
                         (dolist (k kids)
                           (push `(rule (%holds ,i ,id) :- (%holds ,i ,k)) out)))))
+                 ((:< :<= :> :>= :=)
+                  (push `(rule (%cmp ,i ,id) :- (%action ,i) (%ctx ,@(second c) ?v)
+                               (,(%comparison-builtin (first c)) ?v ,(third c)))
+                        out)
+                  (push (if neg
+                            `(rule (%holds ,i ,id) :- (%action ,i) (not (%cmp ,i ,id)))
+                            `(rule (%holds ,i ,id) :- (%cmp ,i ,id)))
+                        out))
                  (t (let ((a `(%ctx ,@c)))
                       (push `(rule (%holds ,i ,id) :- (%action ,i) ,(if neg `(not ,a) a))
                             out))))))
@@ -90,7 +111,7 @@ canonical); inner nodes are numbered after k. Negation is pushed down to the
       (push `(rule (%holds ,i 0) :- ,@(loop for j from 1 to (length conjuncts)
                                             collect `(%holds ,i ,j)))
             out)
-      (nreverse out))))
+      (values (nreverse out) nodes))))
 
 (defun %rule-rules (i rule)
   (let ((effect (policy-rule-effect rule))
@@ -219,20 +240,26 @@ program; Lisp maps positions to objects."
                            (default (second default))
                            (t :no-decision)))
              (i (second decides))
-             (p (fourth decides)))
+             (p (fourth decides))
+             (named-default (and (not decides) default (policy-default-rule policy))))
         (values
          (make-instance 'policy-trace
                         :policy policy
                         :effect effect
-                        :rule (and decides (aref rules i))
+                        :rule (cond (decides (aref rules i))
+                                    (named-default))
                         :resource (and decides (nth p resources))
                         :default-p (and (not decides) default t)
                         :applicable (map 'list (lambda (k) (aref rules k))
                                          (sort (remove-duplicates (mapcar #'second (tagged :applies)))
                                                #'<))
-                        :proof (and decides
-                                    (logic-protocol:explain program `(%applies ,i ,effect ,p)
-                                                            :assume facts)))
+                        :proof (cond (decides
+                                      (logic-protocol:explain program `(%applies ,i ,effect ,p)
+                                                              :assume facts))
+                                     (named-default
+                                      (logic-protocol:explain program `(%default ,effect)
+                                                              :assume facts)))
+                        :request request)
          (when (and decides (eq effect :permit))
            (let ((winners (remove :permit (tagged :winner) :key #'third :test-not #'eq)))
              (%dedupe-equal
@@ -329,16 +356,23 @@ else a POLICY-WHY-NOT (model.lisp: WHY NOT). An id no layer has signals
 POLICY-ERROR."
   (let (found trace)
     (dolist (tr (decision-trace decision))
-      (let ((r (find-if (lambda (x) (if (typep rule 'policy-rule)
-                                        (eq x rule)
-                                        (and (stringp rule) (string= (policy-rule-id x) rule))))
-                        (policy-rules (trace-policy tr)))))
+      (let* ((policy (trace-policy tr))
+             (r (find-if (lambda (x) (if (typep rule 'policy-rule)
+                                         (eq x rule)
+                                         (and (stringp rule) (string= (policy-rule-id x) rule))))
+                         (append (policy-rules policy)
+                                 (and (policy-default-rule policy)
+                                      (list (policy-default-rule policy)))))))
         (when r (setf found r trace tr) (return))))
     (unless found
       (error 'policy-error :policy (and (decision-trace decision)
                                         (trace-policy (first (decision-trace decision))))))
     (when (eq found (trace-rule trace))
       (return-from decision-why-not nil))
+    (when (eq found (policy-default-rule (trace-policy trace)))
+      ;; A named default applies only when no rule decides; one did.
+      (return-from decision-why-not
+        (make-instance 'policy-why-not :rule found :reason :overridden)))
     (let* ((policy (trace-policy trace))
            (program (policy-program policy))
            (facts (%request-facts policy (%decision-request decision)))

@@ -1,7 +1,7 @@
 (in-package #:policy-protocol)
 
 ;;; The policy model (brief: logic.md, "policy-protocol" and "Policy
-;;; combining", locked). Everything below is normative for 0.1.0.
+;;; combining", locked). Everything below is normative for 0.2.0.
 ;;;
 ;;; NAMES. In conditions, context facts and obligations every symbol or
 ;;; string constant is a NAME, compared case-insensitively: it is normalized
@@ -47,6 +47,9 @@
 ;;;            host or a subdomain of it: equal, or ends with "." + host.
 ;;;            Case-sensitive (callers pass lower-case host names); no URL
 ;;;            parsing: the resource is a host name.
+;;;   (:exact "X-*")  ((:exact "X-*")) the resource equals the string, character
+;;;            for character: no wildcards, no backslash rewriting. For data
+;;;            whose *, ? or \ are plain characters (CORS header names).
 ;;;
 ;;; CONDITIONS (canonical form in parentheses):
 ;;;   (REL ARG...)    (("rel" "arg"...)) holds when the request's context has
@@ -54,6 +57,14 @@
 ;;;                   (names normalized). REL is a symbol other than NOT, AND,
 ;;;                   OR; ARGs are symbols, strings or integers. No logic
 ;;;                   variables (?x), no nested lists.
+;;;   (OP (REL ARG...) N)  ((:OP ("rel" "arg"...) N)) a numeric threshold: OP is
+;;;                   <, <=, >, >= or = (by SYMBOL-NAME), N an integer. Holds
+;;;                   when the context has some fact (REL ARG... V), one
+;;;                   argument longer than the atom, whose V is an integer with
+;;;                   V OP N (e.g. (>= (in-progress client) 3) and the fact
+;;;                   (in-progress client 4)). A non-integer V never compares;
+;;;                   with no such fact the comparison is false (its negation
+;;;                   true). (OP ARG ARG) with plain arguments stays an atom.
 ;;;   (not C)         ((:not C))
 ;;;   (and C C...)    ((:and C...)) at least one operand
 ;;;   (or C C...)     ((:or C...)) at least one operand
@@ -95,8 +106,15 @@
 ;;;       resource, resource order, without EQUAL duplicates.
 ;;;   No rule applies to any resource, or the :no-decision above: the
 ;;;   policy's :DEFAULT effect when it has one (DECISION-DEFAULT-P true, no
-;;;   deciding rule, no obligations), else :NO-DECISION (the caller applies
-;;;   its own default).
+;;;   obligations), else :NO-DECISION (the caller applies its own default).
+;;;   A plain default (:default :forbid) has no deciding rule. A NAMED
+;;;   DEFAULT, :default (forbid :id "origin-not-allowed" :feedback "..."),
+;;;   takes only :id (default "default", unique among the rule ids) and
+;;;   :feedback; it is POLICY-DEFAULT-RULE (POLICY-DEFAULT is its effect), and
+;;;   when it applies it is the deciding rule: DECISION-RULE, its feedback,
+;;;   a proof of the default, and named by POLICY-EXPLAIN. It is not one of
+;;;   POLICY-RULES. Its DECISION-WHY-NOT is NIL when it decided, else
+;;;   :OVERRIDDEN (a rule decided).
 ;;;
 ;;; LAYERS. MAKE-LAYERED-POLICY takes layers outer first (a layered policy
 ;;; given as a layer is flattened in place). Each layer is evaluated on its
@@ -115,13 +133,15 @@
 ;;;
 ;;; DECISIONS. DECISION-EFFECT is :permit, :ask, :forbid or :no-decision.
 ;;; DECISION-FEEDBACK is the deciding rule's feedback for an ask / forbid
-;;; (NIL for a permit, a default or no decision), or the unmet-obligation
+;;; (NIL for a permit, a plain default or no decision), or the unmet-obligation
 ;;; text. DECISION-PROOF is the deciding layer's TRACE-PROOF. DECISION-TRACE
 ;;; is one POLICY-TRACE per layer, outer first (one entry for a plain
 ;;; policy): that layer's own effect, deciding rule, deciding resource,
 ;;; DEFAULT-P, the rules that applied to some resource (policy order), and
 ;;; TRACE-PROOF: a logic-protocol PROOF of the deciding rule applying (its
-;;; base facts include the request facts it used), NIL when no rule decided.
+;;; base facts include the request facts it used; for a named default, of
+;;; the default applying), NIL when no rule decided. POLICY-PROOF-TEXT
+;;; renders it in policy terms (explain.lisp).
 ;;;
 ;;; WHY NOT. (DECISION-WHY-NOT decision rule), RULE a POLICY-RULE or a rule
 ;;; id (searched in the layers, outer first): NIL when RULE is its layer's
@@ -131,13 +151,15 @@
 ;;;   :condition   its condition is false; LITERAL is the first top-level
 ;;;                conjunct that is false, as written in the rule (a
 ;;;                condition that is not an AND is its own only conjunct);
+;;;                for a policy read from text (LOAD-POLICY), the rule's
+;;;                condition is canonical, so the literal is too;
 ;;;   :overridden  it applied, and another rule (or a stricter effect)
 ;;;                decided.
 ;;;
 ;;; EVALUATION is on logic-protocol: a policy compiles once (POLICY-PROGRAM,
 ;;; on first use, with logic-protocol:*LOGIC-BACKEND*) to a program in the
-;;; analysable subset (stratified Datalog, built-ins =, /=, <, glob, prefix
-;;; only). Each request is evaluated with :ASSUME (the request's facts hold
+;;; analysable subset (stratified Datalog, built-ins =, /=, <, <=, >, >=,
+;;; glob, prefix only). Each request is evaluated with :ASSUME (the request's facts hold
 ;;; for that call only), so the program is never rebuilt or changed by a
 ;;; request: same object, same base facts afterwards. EVALUATE-POLICY's
 ;;; :BUDGET (a logic-protocol budget designator) bounds the request's logic
@@ -156,6 +178,9 @@ EVALUATE-POLICY's :OBLIGATIONS. A permit carrying another kind is a forbid.")
               :documentation ":FORBID-OVERRIDES or :LAST-MATCH.")
    (default :initarg :default :initform nil :reader policy-default
             :documentation "NIL, :PERMIT, :ASK or :FORBID.")
+   (default-rule :initarg :default-rule :initform nil :reader policy-default-rule
+                 :documentation "The named default (a POLICY-RULE: effect, id,
+feedback; action and resource \"*\"), or NIL.")
    (rules :initarg :rules :initform '() :reader policy-rules
           :documentation "POLICY-RULEs in order.")
    (program :initform nil :accessor %policy-program
@@ -230,7 +255,8 @@ for data sources)."))
    (resource :initarg :resource :initform nil :reader trace-resource)
    (default-p :initarg :default-p :initform nil :reader trace-default-p)
    (proof :initarg :proof :initform nil :reader trace-proof)
-   (applicable :initarg :applicable :initform '() :reader trace-applicable-rules))
+   (applicable :initarg :applicable :initform '() :reader trace-applicable-rules)
+   (request :initarg :request :initform nil :reader %trace-request))
   (:documentation "One layer's part of a decision."))
 
 (defclass policy-why-not ()

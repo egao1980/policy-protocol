@@ -13,7 +13,7 @@
 ;;;     "(not (sandbox confined))";
 ;;;   - the feedback, when the decision has any;
 ;;;   - for a layered policy: the deciding layer's name (when it has one);
-;;;   - for a default: the word "default";
+;;;   - for a default: the word "default", and for a named default its id;
 ;;;   - for :no-decision: the words "no rule";
 ;;;   - for unmet obligations: the word "obligation" and each unmet kind.
 
@@ -21,6 +21,8 @@
   "Canonical condition C in the lower-case surface form."
   (case (and (keywordp (first c)) (first c))
     (:not (format nil "(not ~A)" (%render-condition (second c))))
+    ((:< :<= :> :>= :=)
+     (format nil "(~A ~A ~D)" (symbol-name (first c)) (%render-condition (second c)) (third c)))
     ((:and :or) (format nil "(~(~A~)~{ ~A~})" (first c) (mapcar #'%render-condition (rest c))))
     (t (format nil "(~{~A~^ ~})" c))))
 
@@ -33,7 +35,10 @@
     (format s "Decision: ~A.~%" (%effect-text (decision-effect decision)))
     (when (and layer (policy-name layer))
       (format s "Deciding layer: ~A.~%" (policy-name layer)))
-    (cond (rule
+    (cond ((and rule (decision-default-p decision))
+           (format s "No rule decided; the layer's default ~A (~A) applies.~%"
+                   (policy-rule-id rule) (%effect-text (policy-rule-effect rule))))
+          (rule
            (format s "Deciding rule: ~A (~A) on resource ~S.~%"
                    (policy-rule-id rule) (%effect-text (policy-rule-effect rule))
                    (decision-resource decision))
@@ -60,3 +65,120 @@ return NIL; else return the string."
   (if stream
       (progn (%write-explanation decision stream) nil)
       (with-output-to-string (s) (%write-explanation decision s))))
+
+;;; POLICY-PROOF-TEXT: a decision's proof in policy terms (rule ids, the
+;;; request's action and resources, conditions in the surface form above),
+;;; one line per proof step, each premise indented two spaces under the step
+;;; it supports. Lines:
+;;;   rule ID (EFFECT) applies to resource "R"
+;;;   action "A" matches rule ID's action "GLOB"
+;;;   resource "R" matches rule ID's resource pattern PATTERN
+;;;   rule ID's condition holds: C        (C: the whole condition)
+;;;   C holds                             (C: a part of it)
+;;;   context fact (REL ARG...)
+;;;   no context fact (REL ARG...)        (a negated atom)
+;;;   (OP (REL ARG...) N) holds           (a comparison; its premise is the
+;;;                                       context fact, then check (OP V N))
+;;;   no context fact satisfies (OP (REL ARG...) N)   (a negated comparison)
+;;;   request action "A" / request resource "R" / host suffix "S" of "R"
+;;;   check (BUILTIN ARG...)              (glob, prefix, comparisons)
+;;;   no rule decided; default ID (EFFECT) applies
+;;; The request action fact carries the action twice (as given, and with
+;;; backslashes as slashes, which the globs read): it prints once.
+
+(defun %rule-label (policy i)
+  (policy-rule-id (aref (%rule-vector policy) i)))
+
+(defun %node-condition (policy i n)
+  "The canonical condition node N of rule I stands for (0: the whole one)."
+  (let ((c (%rule-canonical-condition (aref (%rule-vector policy) i))))
+    (if (eql n 0)
+        c
+        (cdr (assoc n (nth-value 1 (%condition-rules i (%condition-conjuncts c))))))))
+
+(defun %node-text (policy i n)
+  (let ((c (%node-condition policy i n)))
+    (if c (%render-condition c) "?")))
+
+(defun %cmp-text (policy i n)
+  "The comparison of node N, without the negation pushed onto it."
+  (let ((c (%node-condition policy i n)))
+    (%render-condition (if (eq (first c) :not) (second c) c))))
+
+(defun %pattern-text (pattern)
+  (format nil "~S" pattern))
+
+(defun %proof-line (policy request fact)
+  (let ((resources (request-resources request)))
+    (flet ((res (p) (nth p resources)))
+      (case (first fact)
+        (%applies (destructuring-bind (i e p) (rest fact)
+                    (format nil "rule ~A (~A) applies to resource ~S"
+                            (%rule-label policy i) (%effect-text e) (res p))))
+        (%action (let ((r (aref (%rule-vector policy) (second fact))))
+                   (format nil "action ~S matches rule ~A's action ~S"
+                           (request-action request) (policy-rule-id r) (policy-rule-action r))))
+        (%resource (let ((r (aref (%rule-vector policy) (second fact))))
+                     (format nil "resource ~S matches rule ~A's resource pattern ~A"
+                             (res (third fact)) (policy-rule-id r)
+                             (%pattern-text (policy-rule-resource r)))))
+        (%holds (destructuring-bind (i n) (rest fact)
+                  (if (eql n 0)
+                      (format nil "rule ~A's condition holds: ~A"
+                              (%rule-label policy i) (%node-text policy i 0))
+                      (format nil "~A holds" (%node-text policy i n)))))
+        (%cmp (format nil "~A holds" (%cmp-text policy (second fact) (third fact))))
+        (%ctx (format nil "context fact ~A" (%render-condition (rest fact))))
+        (%req-action (format nil "request action ~S" (second fact)))
+        (%req-resource (format nil "request resource ~S" (third fact)))
+        (%req-host-suffix (format nil "host suffix ~S of ~S" (third fact) (res (second fact))))
+        (%default (let ((d (policy-default-rule policy)))
+                    (format nil "no rule decided; default~@[ ~A~] (~A) applies"
+                            (and d (policy-rule-id d)) (%effect-text (second fact)))))
+        (t (format nil "~(~S~)" fact))))))
+
+(defun %negated-line (policy fact)
+  (case (first fact)
+    (%ctx (format nil "no context fact ~A" (%render-condition (rest fact))))
+    (%cmp (format nil "no context fact satisfies ~A"
+                  (%cmp-text policy (second fact) (third fact))))
+    (%decided-by-rule "no rule decided the request")
+    (t (format nil "not ~(~S~)" fact))))
+
+(defun %builtin-text (b)
+  (if (and (consp b) (symbolp (first b)) (string= (symbol-name (first b)) "NOT"))
+      (format nil "(not ~A)" (%builtin-text (second b)))
+      (format nil "(~(~A~)~{ ~S~})" (symbol-name (first b)) (rest b))))
+
+(defun %indent (s depth)
+  (write-string (make-string (* 2 depth) :initial-element #\Space) s))
+
+(defun %write-proof (policy request proof s depth)
+  (%indent s depth)
+  (write-line (%proof-line policy request (logic-protocol:proof-fact proof)) s)
+  (dolist (p (logic-protocol:proof-premises proof))
+    ;; (%action I) gates every condition leaf; it shows under %resource.
+    (unless (and (member (first (logic-protocol:proof-fact proof)) '(%holds %cmp))
+                 (eq (first (logic-protocol:proof-fact p)) '%action))
+      (%write-proof policy request p s (1+ depth))))
+  (dolist (n (logic-protocol:proof-negated proof))
+    (%indent s (1+ depth))
+    (write-line (%negated-line policy n) s))
+  (dolist (b (logic-protocol:proof-builtins proof))
+    (%indent s (1+ depth))
+    (format s "check ~A~%" (%builtin-text b))))
+
+(defun policy-proof-text (decision &optional stream)
+  "DECISION's proof (or a POLICY-TRACE's) in policy terms, as text (see
+above); NIL when it has none. With STREAM, write there and return NIL."
+  (let* ((trace (etypecase decision
+                  (policy-trace decision)
+                  (decision (find (decision-layer decision) (decision-trace decision)
+                                  :key #'trace-policy))))
+         (proof (and trace (trace-proof trace))))
+    (when proof
+      (flet ((write-it (s)
+               (%write-proof (trace-policy trace) (%trace-request trace) proof s 0)))
+        (if stream
+            (progn (write-it stream) nil)
+            (with-output-to-string (s) (write-it s)))))))

@@ -1,5 +1,5 @@
 (defsystem "policy-protocol"
-  :version "0.1.0"
+  :version "0.2.0"
   :description "CLOS policy protocol for cl-stack: permit / forbid / ask, layers, obligations, explained decisions on logic-protocol (Track L)"
   :author "egao1980"
   :license "MIT"
@@ -24,7 +24,7 @@
   :components ((:file "settings")))
 
 (defsystem "policy-protocol/tests"
-  :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost"
+  :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost, exact patterns, named defaults, thresholds, proof text"
   :depends-on ("policy-protocol" "policy-protocol/settings"
                (:version "logic-backend-datalog" "0.1.0")
                "json-backend-jzon" "toml-backend-tomlet" "rove")
@@ -42,7 +42,11 @@
                (:file "load-test")
                (:file "syntax-test")
                (:file "analysis-test")
-               (:file "performance-test"))
+               (:file "performance-test")
+               (:file "exact-test")
+               (:file "default-rule-test")
+               (:file "threshold-test")
+               (:file "proof-text-test"))
   :perform (test-op (o c)
              ;; Policies evaluate on the default Datalog backend.
              (let ((ok (progv (list (find-symbol* :*logic-backend* :logic-protocol))

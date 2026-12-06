@@ -1,7 +1,7 @@
 (in-package #:policy-protocol)
 
 ;;; Static analysis (brief: L2). Declared here; the methods that answer come
-;;; with the SAT bridge (logic-protocol/sat) in policy-protocol 0.2.0, loaded
+;;; with the SAT bridge (logic-protocol/sat) in a later release (L2), loaded
 ;;; lazily, so evaluating a policy never loads a solver. Until then each
 ;;; default method signals POLICY-ANALYSIS-UNAVAILABLE with a USE-VALUE
 ;;; restart whose value is the GF's result.

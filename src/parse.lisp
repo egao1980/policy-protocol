@@ -7,7 +7,8 @@
 ;;; DSL:  (defpolicy NAME (OPTION...) BODY...)
 ;;;   NAME     a symbol (policy name: its SYMBOL-NAME downcased) or a string.
 ;;;   OPTIONS  a plist: :combining (:forbid-overrides | :last-match), :default
-;;;            (:permit | :ask | :forbid). Unknown option or bad value:
+;;;            (:permit | :ask | :forbid, or a named default (EFFECT :id ID
+;;;            :feedback TEXT), model.lisp). Unknown option or bad value:
 ;;;            POLICY-SYNTAX-ERROR with USE-VALUE (the option's value).
 ;;;   BODY     rules (model.lisp), and at most one (default EFFECT), which is
 ;;;            the same as the :default option (both given: syntax error).
@@ -15,12 +16,14 @@
 ;;; by SYMBOL-NAME, so a form read in any package works.
 ;;;
 ;;; Canonical form (POLICY-FORM), keys always present and in this order:
-;;;   (:name NAME-OR-NIL :combining MODE :default EFFECT-OR-NIL
+;;;   (:name NAME-OR-NIL :combining MODE :default DEFAULT
 ;;;    :rules ((:id ID :effect EFFECT :action GLOB :resource PATTERN
 ;;;             :when CONDITION-OR-NIL :obligations (OBLIGATION...)
 ;;;             :feedback STRING-OR-NIL) ...))
-;;; with PATTERN, CONDITION and OBLIGATION canonical (model.lisp). Only
-;;; strings, integers, NIL and the protocol's own keywords occur in it.
+;;; with DEFAULT NIL, an effect keyword, or for a named default
+;;; (:id ID :effect EFFECT :feedback STRING-OR-NIL), and PATTERN, CONDITION
+;;; and OBLIGATION canonical (model.lisp). Only strings, integers, NIL and
+;;; the protocol's own keywords occur in it.
 ;;;
 ;;; DEFPOLICY expands into a call of PARSE-POLICY on the quoted form at load
 ;;; (run) time, so an invalid policy signals POLICY-SYNTAX-ERROR with its
@@ -84,14 +87,43 @@ symbol that is not a logic variable?"
 
 ;;; Conditions, patterns, obligations: validation and canonical forms
 
+(defparameter +comparisons+
+  '(("<" . :<) ("<=" . :<=) (">" . :>) (">=" . :>=) ("=" . :=))
+  "Comparison heads by SYMBOL-NAME → the canonical keyword.")
+
+(defun %comparison-head (c)
+  "The canonical comparison keyword when C is (OP ATOM N) with OP a
+comparison and ATOM a list, else NIL. (OP ARG ARG) with plain arguments
+stays an atom whose relation is named OP."
+  (and (consp c) (%proper-list-p c) (= (length c) 3)
+       (symbolp (first c)) (first c)
+       (consp (second c))
+       (cdr (assoc (symbol-name (first c)) +comparisons+ :test #'string=))))
+
 (defun %canonical-condition (c fail)
   "The canonical form of condition C (written or canonical). FAIL is called
 with a reason string when C is invalid; it does not return."
-  (labels ((walk (c)
+  (labels ((atom* (c)
+             (let ((head (first c)))
+               (if (and (consp c) (%proper-list-p c)
+                        (or (stringp head)
+                            (and head (symbolp head)
+                                 (not (logic-protocol:logic-variable-p head))
+                                 (not (%head-p head "NOT")) (not (%head-p head "AND"))
+                                 (not (%head-p head "OR"))))
+                        (every #'%name-datum-p (rest c)))
+                   (mapcar #'%name c)
+                   (funcall fail (format nil "~S is not an atom (REL ARG...) of names and integers" c)))))
+           (walk (c)
              (unless (and (consp c) (%proper-list-p c))
                (funcall fail (format nil "~S is not a condition (a list)" c)))
-             (let ((head (first c)))
-               (cond ((%head-p head "NOT")
+             (let ((head (first c))
+                   (op (%comparison-head c)))
+               (cond (op
+                      (unless (integerp (third c))
+                        (funcall fail (format nil "~S: a comparison is (OP (REL ARG...) INTEGER)" c)))
+                      (list op (atom* (second c)) (third c)))
+                     ((%head-p head "NOT")
                       (unless (= (length c) 2)
                         (funcall fail "(not C) takes exactly one condition"))
                       (list :not (walk (second c))))
@@ -122,6 +154,7 @@ with a reason string when C is invalid; it does not return."
                  ((string= kind "PREFIX") (list :prefix (second p)))
                  ((string= kind "PATH") (list :path (second p)))
                  ((string= kind "HOST") (list :host (second p)))
+                 ((string= kind "EXACT") (list :exact (second p)))
                  (t (funcall fail (format nil "unknown resource pattern kind ~S" (first p)))))))
         (t (funcall fail (format nil "~S is not a resource pattern" p)))))
 
@@ -258,9 +291,25 @@ POLICY-SYNTAX-ERROR), with USE-VALUE: a replacement, checked again."
       (%syntax-error v "the combining mode is :FORBID-OVERRIDES or :LAST-MATCH")))
 
 (defun %check-default (v)
-  (if (member v '(nil :permit :ask :forbid))
-      v
-      (%syntax-error v "the default is :PERMIT, :ASK, :FORBID or NIL")))
+  "NIL, an effect keyword, or a named default: a POLICY-RULE (from another
+policy) or a rule form (EFFECT [:id ID] [:feedback STRING]) → a POLICY-RULE
+that applies to every action and resource."
+  (cond ((member v '(nil :permit :ask :forbid)) v)
+        ((typep v 'policy-rule)
+         (if (and (equal (policy-rule-action v) "*") (equal (policy-rule-resource v) "*")
+                  (null (policy-rule-condition v)) (null (policy-rule-obligations v)))
+             v
+             (%syntax-error v "a named default has only an effect, an id and feedback")))
+        ((and (consp v) (%proper-list-p v) (%effect-keyword (first v)))
+         (loop for (k nil) on (rest v) by #'cddr
+               do (unless (member k '(:id :feedback))
+                    (%syntax-error v "a named default takes only :id and :feedback, not ~S" k)))
+         (destructuring-bind (&key id effect action resource feedback form &allow-other-keys)
+             (%parse-rule v)
+           (make-instance 'policy-rule :id (or id "default") :effect effect
+                                       :action action :resource resource
+                                       :feedback feedback :form form)))
+        (t (%syntax-error v "the default is :PERMIT, :ASK, :FORBID, NIL or (EFFECT :id ID :feedback TEXT)"))))
 
 (defun %check-name (v)
   (cond ((null v) nil)
@@ -269,11 +318,25 @@ POLICY-SYNTAX-ERROR), with USE-VALUE: a replacement, checked again."
         (t (%syntax-error v "a policy name is a symbol or a string"))))
 
 (defun %build-policy (name combining default rule-forms &key (parse #'%rule-with-restarts))
-  (let ((name (%checked-option name #'%check-name))
-        (combining (%checked-option combining #'%check-combining))
-        (default (%checked-option default #'%check-default)))
-    (make-instance 'policy :name name :combining combining :default default
-                           :rules (%parse-rules rule-forms :parse parse))))
+  (let* ((name (%checked-option name #'%check-name))
+         (combining (%checked-option combining #'%check-combining))
+         (rules (%parse-rules rule-forms :parse parse))
+         (default (%checked-option
+                   default
+                   (lambda (v)
+                     (let ((d (%check-default v)))
+                       (when (and (typep d 'policy-rule)
+                                  (find (policy-rule-id d) rules
+                                        :key #'policy-rule-id :test #'string=))
+                         (%syntax-error v "the default's id ~S is a rule's id"
+                                        (policy-rule-id d)))
+                       d)))))
+    (make-instance 'policy :name name :combining combining
+                           :default (if (typep default 'policy-rule)
+                                        (policy-rule-effect default)
+                                        default)
+                           :default-rule (and (typep default 'policy-rule) default)
+                           :rules rules)))
 
 ;;; Front functions
 
@@ -341,7 +404,11 @@ Anything else signals POLICY-SYNTAX-ERROR."
   (check-type policy policy)
   (list :name (policy-name policy)
         :combining (policy-combining policy)
-        :default (policy-default policy)
+        :default (let ((d (policy-default-rule policy)))
+                   (if d
+                       (list :id (policy-rule-id d) :effect (policy-rule-effect d)
+                             :feedback (policy-rule-feedback d))
+                       (policy-default policy)))
         :rules (mapcar (lambda (r)
                          (list :id (policy-rule-id r)
                                :effect (policy-rule-effect r)

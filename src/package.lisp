@@ -11,7 +11,8 @@
    ;; restarts (conditions.lisp); USE-VALUE is CL's
    #:skip-rule
    ;; model (model.lisp)
-   #:policy #:policy-name #:policy-combining #:policy-default #:policy-rules
+   #:policy #:policy-name #:policy-combining #:policy-default #:policy-default-rule
+   #:policy-rules
    #:policy-form #:policy-program
    #:layered-policy #:layered-policy-layers
    #:policy-rule #:policy-rule-id #:policy-rule-effect #:policy-rule-action
@@ -30,7 +31,7 @@
    ;; building policies (parse.lisp)
    #:defpolicy #:parse-policy #:make-policy #:make-layered-policy #:find-policy
    ;; evaluating (evaluate.lisp, explain.lisp)
-   #:evaluate-policy #:decision-why-not #:policy-explain
+   #:evaluate-policy #:decision-why-not #:policy-explain #:policy-proof-text
    ;; data (load.lisp; JSON / TOML in the policy-protocol/settings system)
    #:load-policy #:decode-policy-data #:policy-to-json
    ;; analysis (analysis.lisp; methods land in L2)

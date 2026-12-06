@@ -26,6 +26,9 @@
 (defun %json-condition (c)
   (case (and (keywordp (first c)) (first c))
     (:not (list (cons "not" (%json-condition (second c)))))
+    ((:< :<= :> :>= :=)
+     (list (cons (symbol-name (first c))
+                 (vector (%json-condition (second c)) (third c)))))
     ((:and :or) (list (cons (string-downcase (symbol-name (first c)))
                             (map 'vector #'%json-condition (rest c)))))
     (t (coerce c 'vector))))
@@ -53,5 +56,12 @@ deterministic: LOAD-POLICY of the result gives an EQUAL POLICY-FORM."
     (json-protocol:encode
      (append (and name (list (cons "name" name)))
              (list (cons "combining" (string-downcase (symbol-name combining))))
-             (and default (list (cons "default" (string-downcase (symbol-name default)))))
+             (and default
+                  (list (cons "default"
+                              (if (consp default) ; a named default
+                                  (destructuring-bind (&key id effect feedback) default
+                                    (append (list (cons "effect" (string-downcase (symbol-name effect)))
+                                                  (cons "id" id))
+                                            (and feedback (list (cons "feedback" feedback)))))
+                                  (string-downcase (symbol-name default))))))
              (list (cons "rules" (map 'vector #'%json-rule rules)))))))
