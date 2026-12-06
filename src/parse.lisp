@@ -31,19 +31,24 @@
 ;;; It registers the policy under NAME (FIND-POLICY) and returns it.
 
 (defvar *policies* (make-hash-table :test 'eq)
-  "DEFPOLICY's registry: symbol → POLICY.")
+  "DEFPOLICY's registry: symbol → POLICY. Read and written under
+*POLICIES-LOCK*.")
+
+(defvar *policies-lock* (bt2:make-lock :name "policy registry"))
 
 (defun find-policy (name)
   "The policy DEFPOLICY registered under the symbol NAME, or NIL."
   (check-type name symbol)
-  (values (gethash name *policies*)))
+  (bt2:with-lock-held (*policies-lock*)
+    (values (gethash name *policies*))))
 
 (defun (setf find-policy) (policy name)
   (check-type name symbol)
   (check-type policy (or null policy layered-policy))
-  (if policy
-      (setf (gethash name *policies*) policy)
-      (progn (remhash name *policies*) nil)))
+  (bt2:with-lock-held (*policies-lock*)
+    (if policy
+        (setf (gethash name *policies*) policy)
+        (progn (remhash name *policies*) nil))))
 
 (defmacro defpolicy (name (&rest options) &body body)
   "Define the policy NAME (see the file header): parse at run time, register

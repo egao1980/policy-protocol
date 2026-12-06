@@ -172,13 +172,26 @@ Second value: an alist node → the canonical condition it stands for."
    +combining-rules+
    (when (policy-default policy) (%default-rules (policy-default policy)))))
 
+(defun %install-once (policy read write compute)
+  "READ's value, or COMPUTE's (run without the lock) stored by WRITE unless
+another thread stored one first; either way every caller gets the stored
+value. The policy's lock is held only to compare and store."
+  (or (funcall read)
+      (let ((v (funcall compute)))
+        (bt2:with-lock-held ((%policy-lock policy))
+          (or (funcall read)
+              (progn (funcall write v) v))))))
+
 (defun %policy-cache (policy key compute)
-  (let ((cell (getf (%policy-extra policy) key '%none)))
-    (if (eq cell '%none)
-        (let ((v (funcall compute)))
-          (setf (getf (%policy-extra policy) key) v)
-          v)
-        cell)))
+  "COMPUTE's value, stored under KEY in POLICY's caches once."
+  (flet ((cached ()
+           ;; A cell, so a NIL value is cached too.
+           (getf (%policy-extra policy) key)))
+    (car (%install-once policy #'cached
+                        (lambda (cell)
+                          (setf (%policy-extra policy)
+                                (list* key cell (%policy-extra policy))))
+                        (lambda () (list (funcall compute)))))))
 
 (defun %rule-vector (policy)
   (%policy-cache policy :rules (lambda () (coerce (policy-rules policy) 'vector))))
@@ -196,11 +209,15 @@ Second value: an alist node → the canonical condition it stands for."
 logic-protocol:*LOGIC-BACKEND* (LOGIC-NO-BACKEND when there is none) and
 the same object on every later call."
   (check-type policy policy)
-  (or (%policy-program policy)
-      ;; LOGIC-NO-BACKEND (USE-BACKEND) comes out of MAKE-PROGRAM unwrapped;
-      ;; the slot is set only once the program exists.
-      (setf (%policy-program policy)
-            (logic-protocol:make-program :rules (%compile-policy policy) :budget :unlimited))))
+  ;; LOGIC-NO-BACKEND (USE-BACKEND) comes out of MAKE-PROGRAM unwrapped; the
+  ;; slot is set only once the program exists. Threads that race compile
+  ;; each (the backend runs without the lock) and all get the first one.
+  (%install-once policy
+                 (lambda () (%policy-program policy))
+                 (lambda (program) (setf (%policy-program policy) program))
+                 (lambda ()
+                   (logic-protocol:make-program :rules (%compile-policy policy)
+                                                :budget :unlimited))))
 
 ;;; Requests as facts
 
