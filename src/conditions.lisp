@@ -59,7 +59,7 @@ condition, or the source text that could not be read.")
   ((operation :initarg :operation :initform nil :reader policy-error-operation
               :documentation "The analysis GF's name, e.g. POLICY-CONFLICTS."))
   (:report (lambda (c s)
-             (format s "~S needs an analysis backend (the SAT bridge, logic-protocol/sat, lands in policy-protocol 0.2.0)"
+             (format s "~S needs an analysis backend (the SAT bridge, logic-protocol/sat, lands in a later policy-protocol release, L2)"
                      (policy-error-operation c)))))
 
 (defun skip-rule (&optional condition)

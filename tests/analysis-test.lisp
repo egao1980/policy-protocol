@@ -1,7 +1,7 @@
 (in-package #:policy-protocol/tests)
 
 ;;; The analysis GFs are declared in 0.1.0; their methods come with the SAT
-;;; bridge in 0.2.0 (L2). Until then they signal POLICY-ANALYSIS-UNAVAILABLE
+;;; bridge in a later release (L2). Until then they signal POLICY-ANALYSIS-UNAVAILABLE
 ;;; with USE-VALUE. A placeholder object stands in for the policy: the
 ;;; default methods never look at it.
 

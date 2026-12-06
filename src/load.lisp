@@ -13,11 +13,16 @@
 ;;;        read as data, never evaluated: *READ-EVAL* NIL (so #. is refused),
 ;;;        standard readtable, *PACKAGE* bound to a temporary package that is
 ;;;        deleted afterwards, so no symbol is interned in any user package
-;;;        (keywords such as :confined are read as keywords; names become
-;;;        strings in the model anyway). A reader error, #., no form or more
-;;;        than one, or a first form that is not a DEFPOLICY list:
-;;;        POLICY-SYNTAX-ERROR (FORM: the text) with USE-VALUE (a value to
-;;;        return instead).
+;;;        (keywords such as :confined are read as keywords). Before the
+;;;        package goes, each of its symbols is replaced: a DSL word
+;;;        (DEFPOLICY, PERMIT, ASK, FORBID, DEFAULT, GLOB, PREFIX, PATH, HOST,
+;;;        EXACT) by policy-protocol's symbol, any other by its downcased name
+;;;        (a string), so rule forms and error forms hold no uninterned
+;;;        symbols; each rule's condition is then kept in canonical form, as
+;;;        for data. A reader error, #., shared or circular structure (#n=),
+;;;        no form or more than one, or a first form that is not a DEFPOLICY
+;;;        list: POLICY-SYNTAX-ERROR (FORM: the text) with USE-VALUE (a value
+;;;        to return instead).
 ;;;
 ;;; :json / :toml  text decoded by json-protocol / toml-protocol
 ;;;        (*JSON-BACKEND* / *TOML-BACKEND*), through DECODE-POLICY-DATA,
@@ -27,16 +32,21 @@
 ;;;        The data is one object (JSON object / TOML document):
 ;;;          "name"       string, optional
 ;;;          "combining"  "forbid-overrides" (default) | "last-match"
-;;;          "default"    "permit" | "ask" | "forbid", optional
+;;;          "default"    "permit" | "ask" | "forbid", or a named default
+;;;                       {"effect": E, "id": ID, "feedback": TEXT} (id and
+;;;                       feedback optional), optional
 ;;;          "rules"      array of rule objects (TOML: [[rules]] tables):
 ;;;             "effect"       "permit" | "ask" | "forbid"   (required)
 ;;;             "id"           string
 ;;;             "action"       string glob
 ;;;             "resource"     string glob, or an object with exactly one of
-;;;                            "glob", "prefix", "path", "host" → a string
+;;;                            "glob", "prefix", "path", "host", "exact" → a
+;;;                            string
 ;;;             "when"         condition: an array [REL, ARG...] (strings and
 ;;;                            integers) is an atom; {"not": C},
-;;;                            {"and": [C...]}, {"or": [C...]}
+;;;                            {"and": [C...]}, {"or": [C...]}; a threshold
+;;;                            {OP: [[REL, ARG...], N]}, OP one of "<", "<=",
+;;;                            ">", ">=", "=", N an integer
 ;;;             "obligations"  array of arrays [KIND, ARG...]
 ;;;             "feedback"     string
 ;;;        Unknown keys, wrong types, an unknown effect or mode:
@@ -133,6 +143,30 @@
       (walk form)
       nil)))
 
+(defparameter +sexp-heads+
+  '(defpolicy permit ask forbid default glob prefix path host exact)
+  "The DSL words that keep a symbol when sexp text is read (any others
+become strings; NOT, AND, OR and the comparisons are COMMON-LISP symbols).")
+
+(defun %detach-form (form package)
+  "FORM with every symbol of PACKAGE (the temporary read package) replaced:
+a DSL word by this package's symbol of that name, any other by its
+downcased name (a string), so nothing in the result refers to PACKAGE.
+Shared or circular structure (#n= #n#): :CIRCULAR."
+  (let ((seen (make-hash-table :test 'eq)))
+    (labels ((walk (x)
+               (cond ((and (symbolp x) (eq (symbol-package x) package))
+                      (or (find (symbol-name x) +sexp-heads+ :key #'symbol-name
+                                                              :test #'string=)
+                          (string-downcase (symbol-name x))))
+                     ((consp x)
+                      (when (gethash x seen)
+                        (return-from %detach-form :circular))
+                      (setf (gethash x seen) t)
+                      (cons (walk (car x)) (walk (cdr x))))
+                     (t x))))
+      (walk form))))
+
 (defun %read-defpolicy (text)
   "The one DEFPOLICY form in TEXT, read as data (see the file header)."
   (let ((package (%temporary-package))
@@ -156,7 +190,9 @@
                           (setf problem "not a (defpolicy ...) form"))
                          ((%foreign-symbol form package)
                           (setf problem (format nil "the symbol ~A belongs to another package"
-                                                (symbol-name (%foreign-symbol form package)))))))))
+                                                (symbol-name (%foreign-symbol form package)))))
+                         ((eq (setf form (%detach-form form package)) :circular)
+                          (setf problem "shared or circular structure (#n=)"))))))
            ((or reader-error end-of-file package-error) (c)
              (setf problem (format nil "cannot be read (~(~A~))" (type-of c)))))
       (delete-package package))
@@ -197,7 +233,7 @@
         ((%data-object-p c)
          (let ((keys (%data-keys c)))
            (unless (= 1 (length keys))
-             (funcall fail "a condition object has exactly one key: not, and, or"))
+             (funcall fail "a condition object has exactly one key: not, and, or, or a comparison"))
            (let ((k (first keys)) (v (%data-get c (first keys))))
              (cond ((equal k "not") (list :not (%data-condition v fail)))
                    ((member k '("and" "or") :test #'equal)
@@ -205,6 +241,14 @@
                       (funcall fail (format nil "~S takes an array of conditions" k)))
                     (cons (if (equal k "and") :and :or)
                           (map 'list (lambda (x) (%data-condition x fail)) v)))
+                   ((assoc k +comparisons+ :test #'equal)
+                    (let ((items (and (%data-array-p v) (coerce v 'list))))
+                      (unless (and (= (length items) 2) (%data-array-p (first items))
+                                   (integerp (second items)))
+                        (funcall fail (format nil "~S takes [[REL, ARG...], INTEGER]" k)))
+                      (list (cdr (assoc k +comparisons+ :test #'equal))
+                            (%data-condition (first items) fail)
+                            (second items))))
                    (t (funcall fail (format nil "unknown condition operator ~S" k)))))))
         (t (funcall fail "a condition is an array (atom) or an object (not / and / or)"))))
 
@@ -213,13 +257,14 @@
         ((%data-object-p r)
          (let ((keys (%data-keys r)))
            (unless (= 1 (length keys))
-             (funcall fail "a resource object has exactly one of glob, prefix, path, host"))
+             (funcall fail "a resource object has exactly one of glob, prefix, path, host, exact"))
            (let ((kind (cdr (assoc (first keys) '(("glob" . :glob) ("prefix" . :prefix)
-                                                  ("path" . :path) ("host" . :host))
+                                                  ("path" . :path) ("host" . :host)
+                                                  ("exact" . :exact))
                                    :test #'equal)))
                  (v (%data-get r (first keys))))
              (unless (and kind (stringp v))
-               (funcall fail "a resource object is {\"glob\" | \"prefix\" | \"path\" | \"host\": STRING}"))
+               (funcall fail "a resource object is {\"glob\" | \"prefix\" | \"path\" | \"host\" | \"exact\": STRING}"))
              (list kind v))))
         (t (funcall fail "a resource is a string or an object"))))
 
@@ -300,10 +345,12 @@ string keys, vectors or lists for arrays). TEXT is the source, for errors."
                (setf default
                      (%data-option v (lambda (v)
                                        (%check-default
-                                        (or (cdr (assoc v '(("permit" . :permit) ("ask" . :ask)
-                                                            ("forbid" . :forbid))
-                                                        :test #'equal))
-                                            v))))))
+                                        (if (%data-object-p v)
+                                            (%data-rule-form v) ; a named default
+                                            (or (cdr (assoc v '(("permit" . :permit) ("ask" . :ask)
+                                                                ("forbid" . :forbid))
+                                                            :test #'equal))
+                                                v)))))))
               ((equal key "rules")
                (setf rules (%data-option v (lambda (v)
                                              (if (%data-array-p v)
@@ -315,11 +362,36 @@ string keys, vectors or lists for arrays). TEXT is the source, for errors."
                      (declare (ignore value))))))))
     (%build-policy name combining default rules :parse #'%data-rule-with-restarts)))
 
+(defun %with-canonical-conditions (policy)
+  "POLICY with each rule's condition in canonical form (as data sources
+give it), so POLICY-RULE-CONDITION and why-not literals of policies read
+from text hold only strings, integers and keywords."
+  (let ((rules (mapcar (lambda (r)
+                         (let ((c (%rule-canonical-condition r)))
+                           (if (equal c (policy-rule-condition r))
+                               r
+                               (make-instance 'policy-rule
+                                              :id (policy-rule-id r) :effect (policy-rule-effect r)
+                                              :action (policy-rule-action r)
+                                              :resource (policy-rule-resource r)
+                                              :condition c
+                                              :obligations (policy-rule-obligations r)
+                                              :feedback (policy-rule-feedback r)
+                                              :form (policy-rule-form r)))))
+                       (policy-rules policy))))
+    (if (every #'eq rules (policy-rules policy))
+        policy
+        (make-instance 'policy :name (policy-name policy)
+                                :combining (policy-combining policy)
+                                :default (policy-default policy)
+                                :default-rule (policy-default-rule policy)
+                                :rules rules))))
+
 (defun load-policy (source &key format)
   "The POLICY in SOURCE (see the file header)."
   (multiple-value-bind (text source-format) (%source-text source)
     (let ((format (or format source-format :sexp)))
       (%with-source-restart
         (if (eq format :sexp)
-            (parse-policy (%read-defpolicy text))
+            (%with-canonical-conditions (parse-policy (%read-defpolicy text)))
             (decode-policy-data format text))))))
