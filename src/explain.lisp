@@ -13,7 +13,8 @@
 ;;;     "(not (sandbox confined))";
 ;;;   - the feedback, when the decision has any;
 ;;;   - for a layered policy: the deciding layer's name (when it has one);
-;;;   - for a default: the word "default", and for a named default its id;
+;;;   - for a default: the word "default", and for a named default its id
+;;;     and, for an action-scoped one, its action glob as a quoted string;
 ;;;   - for :no-decision: the words "no rule";
 ;;;   - for unmet obligations: the word "obligation" and each unmet kind.
 
@@ -36,8 +37,10 @@
     (when (and layer (policy-name layer))
       (format s "Deciding layer: ~A.~%" (policy-name layer)))
     (cond ((and rule (decision-default-p decision))
-           (format s "No rule decided; the layer's default ~A (~A) applies.~%"
-                   (policy-rule-id rule) (%effect-text (policy-rule-effect rule))))
+           (format s "No rule decided; the layer's default ~A (~A)~@[ for action ~S~] applies.~%"
+                   (policy-rule-id rule) (%effect-text (policy-rule-effect rule))
+                   (let ((glob (policy-rule-action rule)))
+                     (and (not (equal glob "*")) glob))))
           (rule
            (format s "Deciding rule: ~A (~A) on resource ~S.~%"
                    (policy-rule-id rule) (%effect-text (policy-rule-effect rule))
@@ -83,6 +86,9 @@ return NIL; else return the string."
 ;;;   request action "A" / request resource "R" / host suffix "S" of "R"
 ;;;   check (BUILTIN ARG...)              (glob, prefix, comparisons)
 ;;;   no rule decided; default ID (EFFECT) applies
+;;;   action "A" matches default ID's action "GLOB"
+;;;   action "A" does not match default ID's action "GLOB"   (an earlier
+;;;                                       action-scoped default)
 ;;; The request action fact carries the action twice (as given, and with
 ;;; backslashes as slashes, which the globs read): it prints once.
 
@@ -132,13 +138,28 @@ return NIL; else return the string."
         (%req-action (format nil "request action ~S" (second fact)))
         (%req-resource (format nil "request resource ~S" (third fact)))
         (%req-host-suffix (format nil "host suffix ~S of ~S" (third fact) (res (second fact))))
-        (%default (let ((d (policy-default-rule policy)))
+        (%default (let ((d (%default-label policy (third fact))))
                     (format nil "no rule decided; default~@[ ~A~] (~A) applies"
-                            (and d (policy-rule-id d)) (%effect-text (second fact)))))
+                            d (%effect-text (second fact)))))
+        (%default-action (format nil "action ~S matches ~A"
+                                 (request-action request)
+                                 (%default-action-text policy (second fact))))
         (t (format nil "~(~S~)" fact))))))
 
-(defun %negated-line (policy fact)
+(defun %default-label (policy k)
+  "The id of default K, or NIL for a plain default."
+  (let ((r (third (aref (%default-vector policy) k))))
+    (and r (policy-rule-id r))))
+
+(defun %default-action-text (policy k)
+  (let ((entry (aref (%default-vector policy) k)))
+    (format nil "default~@[ ~A~]'s action ~S" (%default-label policy k) (second entry))))
+
+(defun %negated-line (policy request fact)
   (case (first fact)
+    (%default-action (format nil "action ~S does not match ~A"
+                             (request-action request)
+                             (%default-action-text policy (second fact))))
     (%ctx (format nil "no context fact ~A" (%render-condition (rest fact))))
     (%cmp (format nil "no context fact satisfies ~A"
                   (%cmp-text policy (second fact) (third fact))))
@@ -163,7 +184,7 @@ return NIL; else return the string."
       (%write-proof policy request p s (1+ depth))))
   (dolist (n (logic-protocol:proof-negated proof))
     (%indent s (1+ depth))
-    (write-line (%negated-line policy n) s))
+    (write-line (%negated-line policy request n) s))
   (dolist (b (logic-protocol:proof-builtins proof))
     (%indent s (1+ depth))
     (format s "check ~A~%" (%builtin-text b))))

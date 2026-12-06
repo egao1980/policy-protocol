@@ -6,6 +6,14 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.4.0
+
+- Action-scoped named defaults (#10): `(default (forbid :id "method-not-allowed" :for-action "method" :feedback "..."))`, several per policy. First default whose glob matches the action applies, else the default for every action, else no decision. A default for one action never fires for another.
+- `:default` takes a list of defaults; several `(default ...)` clauses in the body do the same. JSON / TOML: `"default"` may be an array; objects take `"for-action"`.
+- `policy-defaults`: named defaults in the order they are tried. `policy-default` / `policy-default-rule` still mean the default for every action.
+- Reported like 0.3.0 named defaults: `decision-rule`, `decision-feedback`, `decision-default-p`, proof. `decision-why-not` of a default for another action is `:action`. `policy-explain` and `policy-proof-text` name the action.
+- 0.3.0 single `:default` unchanged; `:action` on a default is still refused.
+
 ### 0.3.0
 
 - Thread safe: one policy (plain or layered) may be evaluated from many threads at once. Needs logic-protocol 0.3.0 (side-effect-free `:assume`); tests pin logic-backend-datalog 0.3.0 (#2).

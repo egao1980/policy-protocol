@@ -49,6 +49,17 @@
                  (list (cons "obligations" (map 'vector (lambda (o) (coerce o 'vector)) obligations))))
             (and feedback (list (cons "feedback" feedback))))))
 
+(defun %json-default (default)
+  "One canonical default: an effect keyword → a string; a named default
+plist → an object."
+  (if (consp default)
+      (destructuring-bind (&key id effect (for-action "*") feedback) default
+        (append (list (cons "effect" (string-downcase (symbol-name effect)))
+                      (cons "id" id))
+                (and (not (equal for-action "*")) (list (cons "for-action" for-action)))
+                (and feedback (list (cons "feedback" feedback)))))
+      (string-downcase (symbol-name default))))
+
 (defun policy-to-json (policy)
   "POLICY (a POLICY) as JSON text in LOAD-POLICY's shape (load.lisp),
 deterministic: LOAD-POLICY of the result gives an EQUAL POLICY-FORM."
@@ -58,10 +69,8 @@ deterministic: LOAD-POLICY of the result gives an EQUAL POLICY-FORM."
              (list (cons "combining" (string-downcase (symbol-name combining))))
              (and default
                   (list (cons "default"
-                              (if (consp default) ; a named default
-                                  (destructuring-bind (&key id effect feedback) default
-                                    (append (list (cons "effect" (string-downcase (symbol-name effect)))
-                                                  (cons "id" id))
-                                            (and feedback (list (cons "feedback" feedback)))))
-                                  (string-downcase (symbol-name default))))))
+                              (if (and (consp default) (consp (first default)))
+                                  ;; action-scoped defaults: an array
+                                  (map 'vector #'%json-default default)
+                                  (%json-default default)))))
              (list (cons "rules" (map 'vector #'%json-rule rules)))))))

@@ -115,6 +115,24 @@
 ;;;   a proof of the default, and named by POLICY-EXPLAIN. It is not one of
 ;;;   POLICY-RULES. Its DECISION-WHY-NOT is NIL when it decided, else
 ;;;   :OVERRIDDEN (a rule decided).
+;;;   ACTION-SCOPED DEFAULTS (0.4.0). A named default may take :for-action
+;;;   GLOB (an action glob, as a rule's :action; default "*"): it applies
+;;;   only to requests whose action matches. A policy has any number of
+;;;   scoped defaults and at most one default for every action (a plain
+;;;   effect or a named default without :for-action). When no rule decides,
+;;;   the first scoped default (policy order) whose glob matches the action
+;;;   applies; else the default for every action; else :NO-DECISION. So a
+;;;   default for one action never fires for another. Two scoped defaults
+;;;   with the same glob, or two defaults for every action: syntax error.
+;;;   A scoped default's id defaults to "default-<glob>"; ids are unique
+;;;   among rules and defaults. POLICY-DEFAULT and POLICY-DEFAULT-RULE
+;;;   describe the default for every action only; POLICY-DEFAULTS lists the
+;;;   named defaults in the order they are tried (scoped ones, then the
+;;;   named default for every action); POLICY-RULE-ACTION of a default is
+;;;   its glob. A scoped default is reported like the named default above;
+;;;   its DECISION-WHY-NOT, when it did not decide: :ACTION when its glob
+;;;   does not match the action, else :OVERRIDDEN (a rule or an earlier
+;;;   default decided).
 ;;;
 ;;; LAYERS. MAKE-LAYERED-POLICY takes layers outer first (a layered policy
 ;;; given as a layer is flattened in place). Each layer is evaluated on its
@@ -188,10 +206,13 @@ EVALUATE-POLICY's :OBLIGATIONS. A permit carrying another kind is a forbid.")
    (combining :initarg :combining :initform :forbid-overrides :reader policy-combining
               :documentation ":FORBID-OVERRIDES or :LAST-MATCH.")
    (default :initarg :default :initform nil :reader policy-default
-            :documentation "NIL, :PERMIT, :ASK or :FORBID.")
+            :documentation "The default for every action: NIL, :PERMIT, :ASK or :FORBID.")
    (default-rule :initarg :default-rule :initform nil :reader policy-default-rule
                  :documentation "The named default (a POLICY-RULE: effect, id,
 feedback; action and resource \"*\"), or NIL.")
+   (scoped-defaults :initarg :scoped-defaults :initform '() :reader %policy-scoped-defaults
+                    :documentation "Action-scoped named defaults (POLICY-RULEs whose
+action is the :for-action glob), in the order they are tried.")
    (rules :initarg :rules :initform '() :reader policy-rules
           :documentation "POLICY-RULEs in order.")
    (program :initform nil :accessor %policy-program
@@ -201,6 +222,12 @@ feedback; action and resource \"*\"), or NIL.")
    (lock :initform (bt2:make-lock :name "policy") :reader %policy-lock
          :documentation "Guards PROGRAM and EXTRA while they are first set."))
   (:documentation "One policy layer: rules, a combining mode, an optional default."))
+
+(defun policy-defaults (policy)
+  "POLICY's named defaults in the order they are tried: the action-scoped
+ones, then the named default for every action (POLICY-DEFAULT-RULE)."
+  (append (%policy-scoped-defaults policy)
+          (and (policy-default-rule policy) (list (policy-default-rule policy)))))
 
 (defmethod print-object ((p policy) stream)
   (print-unreadable-object (p stream :type t :identity t)

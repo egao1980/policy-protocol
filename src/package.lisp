@@ -12,6 +12,7 @@
    #:skip-rule
    ;; model (model.lisp)
    #:policy #:policy-name #:policy-combining #:policy-default #:policy-default-rule
+   #:policy-defaults
    #:policy-rules
    #:policy-form #:policy-program
    #:layered-policy #:layered-policy-layers
