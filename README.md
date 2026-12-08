@@ -6,6 +6,13 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.5.0
+
+- Real thresholds (logic-protocol#18): in `(OP (REL ARG...) N)`, N and the context value V may be any finite real. A float is read exactly, as `(rational x)`, so `(>= (risk tool) 0.9d0)` decides as the double comparison does, also at the edges. JSON and TOML numbers work the same way. NaN and infinities are refused.
+- Explanations print a ratio a double holds exactly as that double (`0.9`), other ratios as `1/3`.
+- `policy-to-json` writes such a ratio as a JSON number; a ratio no double holds (`1/3`) signals `policy-syntax-error`, so a round trip never moves a threshold.
+- Needs logic-protocol 0.6.0.
+
 ### 0.4.1
 
 - `policy-proof-text` (#12): a condition prints once. A lone comparison or atom shows the whole-condition line, then its fact and check.

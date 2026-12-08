@@ -1,9 +1,9 @@
 (defsystem "policy-protocol"
-  :version "0.4.1"
+  :version "0.5.0"
   :description "CLOS policy protocol for cl-stack: permit / forbid / ask, layers, obligations, explained decisions on logic-protocol (Track L)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ((:version "logic-protocol" "0.3.0") "bordeaux-threads")
+  :depends-on ((:version "logic-protocol" "0.6.0") "bordeaux-threads")
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -26,7 +26,7 @@
 (defsystem "policy-protocol/tests"
   :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost, exact patterns, named defaults, thresholds, proof text, action-scoped defaults, many threads on one policy"
   :depends-on ("policy-protocol" "policy-protocol/settings"
-               (:version "logic-backend-datalog" "0.3.0")
+               (:version "logic-backend-datalog" "0.6.0")
                "json-backend-jzon" "toml-backend-tomlet" "bordeaux-threads" "rove")
   :pathname "tests"
   :serial t
@@ -46,6 +46,7 @@
                (:file "exact-test")
                (:file "default-rule-test")
                (:file "threshold-test")
+               (:file "real-threshold-test")
                (:file "proof-text-test")
                (:file "scoped-default-test")
                (:file "concurrency-test"))

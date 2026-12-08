@@ -45,10 +45,11 @@
 ;;;                            "glob", "prefix", "path", "host", "exact" → a
 ;;;                            string
 ;;;             "when"         condition: an array [REL, ARG...] (strings and
-;;;                            integers) is an atom; {"not": C},
+;;;                            numbers) is an atom; {"not": C},
 ;;;                            {"and": [C...]}, {"or": [C...]}; a threshold
 ;;;                            {OP: [[REL, ARG...], N]}, OP one of "<", "<=",
-;;;                            ">", ">=", "=", N an integer
+;;;                            ">", ">=", "=", N a number (a float
+;;;                            is read exactly, as (RATIONAL N))
 ;;;             "obligations"  array of arrays [KIND, ARG...]
 ;;;             "feedback"     string
 ;;;        Unknown keys, wrong types, an unknown effect or mode:
@@ -232,8 +233,8 @@ Shared or circular structure (#n= #n#): :CIRCULAR."
   (cond ((%data-array-p c)
          (let ((items (coerce c 'list)))
            (unless (and items (stringp (first items))
-                        (every (lambda (x) (or (stringp x) (integerp x))) items))
-             (funcall fail "an atom is [REL, ARG...] of strings and integers"))
+                        (every (lambda (x) (or (stringp x) (%number-datum-p x))) items))
+             (funcall fail "an atom is [REL, ARG...] of strings and numbers"))
            items))
         ((%data-object-p c)
          (let ((keys (%data-keys c)))
@@ -249,8 +250,8 @@ Shared or circular structure (#n= #n#): :CIRCULAR."
                    ((assoc k +comparisons+ :test #'equal)
                     (let ((items (and (%data-array-p v) (coerce v 'list))))
                       (unless (and (= (length items) 2) (%data-array-p (first items))
-                                   (integerp (second items)))
-                        (funcall fail (format nil "~S takes [[REL, ARG...], INTEGER]" k)))
+                                   (%number-datum-p (second items)))
+                        (funcall fail (format nil "~S takes [[REL, ARG...], NUMBER]" k)))
                       (list (cdr (assoc k +comparisons+ :test #'equal))
                             (%data-condition (first items) fail)
                             (second items))))
@@ -388,7 +389,7 @@ string keys, vectors or lists for arrays). TEXT is the source, for errors."
 (defun %with-canonical-conditions (policy)
   "POLICY with each rule's condition in canonical form (as data sources
 give it), so POLICY-RULE-CONDITION and why-not literals of policies read
-from text hold only strings, integers and keywords."
+from text hold only strings, rationals and keywords."
   (let ((rules (mapcar (lambda (r)
                          (let ((c (%rule-canonical-condition r)))
                            (if (equal c (policy-rule-condition r))

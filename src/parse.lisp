@@ -76,13 +76,20 @@ under NAME, return the POLICY."
   (and x (symbolp x) (string= (symbol-name x) name)))
 
 (defun %name (x)
-  "A name (model.lisp: NAMES): integers stay, symbols and strings downcase."
-  (if (integerp x) x (string-downcase (string x))))
+  "A name (model.lisp: NAMES): rationals stay, a float is read exactly
+(LOGIC-PROTOCOL:EXACT-FORM), symbols and strings downcase."
+  (cond ((rationalp x) x)
+        ((floatp x) (logic-protocol:exact-form x))
+        (t (string-downcase (string x)))))
+
+(defun %number-datum-p (x)
+  "Is X a finite real (a rational, or a float that is not NaN or infinite)?"
+  (and (realp x) (rationalp (logic-protocol:exact-form x))))
 
 (defun %name-datum-p (x)
-  "Can X be a name or integer argument: a string, an integer, or a non-NIL
+  "Can X be a name or number argument: a string, a finite real, or a non-NIL
 symbol that is not a logic variable?"
-  (logic-protocol:logic-constant-p x))
+  (logic-protocol:logic-constant-p (logic-protocol:exact-form x)))
 
 (defun %syntax-error (form reason &rest args)
   (error 'policy-syntax-error :form form :reason (apply #'format nil reason args)))
@@ -124,16 +131,16 @@ with a reason string when C is invalid; it does not return."
                                  (not (%head-p head "OR"))))
                         (every #'%name-datum-p (rest c)))
                    (mapcar #'%name c)
-                   (funcall fail (format nil "~S is not an atom (REL ARG...) of names and integers" c)))))
+                   (funcall fail (format nil "~S is not an atom (REL ARG...) of names and numbers" c)))))
            (walk (c)
              (unless (and (consp c) (%proper-list-p c))
                (funcall fail (format nil "~S is not a condition (a list)" c)))
              (let ((head (first c))
                    (op (%comparison-head c)))
                (cond (op
-                      (unless (integerp (third c))
-                        (funcall fail (format nil "~S: a comparison is (OP (REL ARG...) INTEGER)" c)))
-                      (list op (atom* (second c)) (third c)))
+                      (unless (%number-datum-p (third c))
+                        (funcall fail (format nil "~S: a comparison is (OP (REL ARG...) N), N a finite real" c)))
+                      (list op (atom* (second c)) (%name (third c))))
                      ((%head-p head "NOT")
                       (unless (= (length c) 2)
                         (funcall fail "(not C) takes exactly one condition"))
@@ -147,7 +154,7 @@ with a reason string when C is invalid; it does not return."
                                (and head (symbolp head) (not (logic-protocol:logic-variable-p head))))
                            (every #'%name-datum-p (rest c)))
                       (mapcar #'%name c))
-                     (t (funcall fail (format nil "~S is not an atom (REL ARG...) of names and integers" c)))))))
+                     (t (funcall fail (format nil "~S is not an atom (REL ARG...) of names and numbers" c)))))))
     (walk c)))
 
 (defun %condition-conjuncts (c)
@@ -502,7 +509,7 @@ Anything else signals POLICY-SYNTAX-ERROR."
                  (or (stringp rel)
                      (and rel (symbolp rel) (not (logic-protocol:logic-variable-p rel)))))
                (every #'%name-datum-p (rest f)))
-    (%request-error f "a context fact is a ground atom (REL ARG...) of names and integers"))
+    (%request-error f "a context fact is a ground atom (REL ARG...) of names and numbers"))
   (mapcar #'%name f))
 
 (defun make-policy-request (&key action resources context)
