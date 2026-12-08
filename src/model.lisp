@@ -7,8 +7,10 @@
 ;;; string constant is a NAME, compared case-insensitively: it is normalized
 ;;; to (STRING-DOWNCASE (STRING x)). So :sandbox.failIfUnavailable,
 ;;; SANDBOX.FAILIFUNAVAILABLE and "sandbox.failIfUnavailable" are the same
-;;; name, "sandbox.failifunavailable". Integers stay integers (compared with
-;;; =). Nothing a policy or a request holds is ever interned: data loaded from
+;;; name, "sandbox.failifunavailable". Numbers stay numbers: rationals as
+;;; they are, a float read exactly as (RATIONAL X) (logic-protocol's
+;;; EXACT-FORM; since 0.5.0), compared with =. Nothing a policy or a request holds
+;;; is ever interned: data loaded from
 ;;; JSON / TOML / sexp text stays strings (see load.lisp). Actions and
 ;;; resources are NOT names: they are case-sensitive strings.
 ;;;
@@ -55,14 +57,14 @@
 ;;;   (REL ARG...)    (("rel" "arg"...)) holds when the request's context has
 ;;;                   a fact with the same name and arity and equal arguments
 ;;;                   (names normalized). REL is a symbol other than NOT, AND,
-;;;                   OR; ARGs are symbols, strings or integers. No logic
+;;;                   OR; ARGs are symbols, strings or numbers. No logic
 ;;;                   variables (?x), no nested lists.
 ;;;   (OP (REL ARG...) N)  ((:OP ("rel" "arg"...) N)) a numeric threshold: OP is
-;;;                   <, <=, >, >= or = (by SYMBOL-NAME), N an integer. Holds
+;;;                   <, <=, >, >= or = (by SYMBOL-NAME), N a finite real. Holds
 ;;;                   when the context has some fact (REL ARG... V), one
-;;;                   argument longer than the atom, whose V is an integer with
+;;;                   argument longer than the atom, whose V is a number with
 ;;;                   V OP N (e.g. (>= (in-progress client) 3) and the fact
-;;;                   (in-progress client 4)). A non-integer V never compares;
+;;;                   (in-progress client 4)). A V that is not a number never compares;
 ;;;                   with no such fact the comparison is false (its negation
 ;;;                   true). (OP ARG ARG) with plain arguments stays an atom.
 ;;;   (not C)         ((:not C))

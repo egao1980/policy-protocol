@@ -23,15 +23,23 @@
 ;;; vector as an array, so every object below is an alist and every array a
 ;;; vector (a list of conses could read as an object, NIL as false).
 
+(defun %json-value (x)
+  "X for JSON: integers and names as they are, a ratio as the double that
+holds it exactly. A ratio no double holds (1/3) has no JSON number:
+POLICY-SYNTAX-ERROR, so a round trip never moves a threshold."
+  (cond ((or (not (rationalp x)) (integerp x)) x)
+        ((= x (rational (float x 1d0))) (float x 1d0))
+        (t (%syntax-error x "~S has no exact JSON number (no double holds it)" x))))
+
 (defun %json-condition (c)
   (case (and (keywordp (first c)) (first c))
     (:not (list (cons "not" (%json-condition (second c)))))
     ((:< :<= :> :>= :=)
      (list (cons (symbol-name (first c))
-                 (vector (%json-condition (second c)) (third c)))))
+                 (vector (%json-condition (second c)) (%json-value (third c))))))
     ((:and :or) (list (cons (string-downcase (symbol-name (first c)))
                             (map 'vector #'%json-condition (rest c)))))
-    (t (coerce c 'vector))))
+    (t (map 'vector #'%json-value c))))
 
 (defun %json-resource (r)
   (if (stringp r)

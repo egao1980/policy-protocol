@@ -4,7 +4,7 @@
 ;;; SAT solver.
 ;;;
 ;;; COMPILATION (Design A, .team-solve/notes.md). Relations are fixed symbols
-;;; of this package; data only ever becomes string, integer or keyword
+;;; of this package; data only ever becomes string, rational or keyword
 ;;; arguments. A policy rule is identified by its 0-based position I, a
 ;;; request resource by its position P.
 ;;;

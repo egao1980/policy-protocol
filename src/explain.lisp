@@ -9,7 +9,8 @@
 ;;;     their canonical form, ~S), the deciding resource as a quoted string
 ;;;     (~S), and its condition when it has one, rendered in the canonical
 ;;;     lower-case surface form: atoms (rel arg...) with names bare and
-;;;     integers as digits, (not C), (and C...), (or C...); e.g.
+;;;     integers as digits, a ratio a double holds exactly as
+;;;     that double (0.9), any other ratio as N/D, (not C), (and C...), (or C...); e.g.
 ;;;     "(not (sandbox confined))";
 ;;;   - the feedback, when the decision has any;
 ;;;   - for a layered policy: the deciding layer's name (when it has one);
@@ -18,14 +19,25 @@
 ;;;   - for :no-decision: the words "no rule";
 ;;;   - for unmet obligations: the word "obligation" and each unmet kind.
 
+(defun %value-text (x)
+  "One argument as text: a ratio that a double holds exactly prints as that
+double (the 0.9 a policy was written with), any other ratio as N/D,
+integers as digits, names bare."
+  (if (and (rationalp x) (not (integerp x))
+           (= x (rational (float x 1d0))))
+      (let ((*read-default-float-format* 'double-float))
+        (princ-to-string (float x 1d0)))
+      (princ-to-string x)))
+
 (defun %render-condition (c)
   "Canonical condition C in the lower-case surface form."
   (case (and (keywordp (first c)) (first c))
     (:not (format nil "(not ~A)" (%render-condition (second c))))
     ((:< :<= :> :>= :=)
-     (format nil "(~A ~A ~D)" (symbol-name (first c)) (%render-condition (second c)) (third c)))
+     (format nil "(~A ~A ~A)" (symbol-name (first c)) (%render-condition (second c))
+             (%value-text (third c))))
     ((:and :or) (format nil "(~(~A~)~{ ~A~})" (first c) (mapcar #'%render-condition (rest c))))
-    (t (format nil "(~{~A~^ ~})" c))))
+    (t (format nil "(~{~A~^ ~})" (mapcar #'%value-text c)))))
 
 (defun %effect-text (effect)
   (if (eq effect :no-decision) "no decision" (string-downcase (symbol-name effect))))
@@ -172,7 +184,8 @@ return NIL; else return the string."
 (defun %builtin-text (b)
   (if (and (consp b) (symbolp (first b)) (string= (symbol-name (first b)) "NOT"))
       (format nil "(not ~A)" (%builtin-text (second b)))
-      (format nil "(~(~A~)~{ ~S~})" (symbol-name (first b)) (rest b))))
+      (format nil "(~(~A~)~{ ~A~})" (symbol-name (first b))
+              (mapcar (lambda (x) (if (realp x) (%value-text x) (prin1-to-string x))) (rest b)))))
 
 (defun %indent (s depth)
   (write-string (make-string (* 2 depth) :initial-element #\Space) s))
