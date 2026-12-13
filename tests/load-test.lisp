@@ -179,5 +179,40 @@ feedback = \"Sandbox required (sandbox.failIfUnavailable) and unavailable.\"
               (list-all-packages))
         "nor in any other package")))
 
+(defun fresh-name (prefix)
+  "A symbol name no package has."
+  (loop for name = (format nil "~A-~36R" prefix (random (expt 36 8)))
+        unless (symbol-anywhere-p name) return name))
+
+(deftest sexp-safe-read
+  ;; policy-protocol#15: sexp text goes through sexp-protocol's SAFE-READ-SEXP.
+  (ok (equal "plan-mode" (policy-name (load-policy "(defpolicy plan-mode ())" :format :sexp))))
+  (ok (equal "MyPolicy" (policy-name (load-policy "(defpolicy \"MyPolicy\" ())" :format :sexp))))
+  (let ((name (fresh-name "ZQX-QUALIFIED")))
+    (ok (signals (load-policy (format nil "(defpolicy q () (permit :when (cl-user::~A)))" name)
+                              :format :sexp)
+                 'policy-syntax-error))
+    (ng (symbol-anywhere-p name) "pkg::x interns nothing"))
+  (let ((name (fresh-name "ZQX-KEYWORD")))
+    (ok (eq :forbid
+            (effect (load-policy (format nil "(defpolicy k () (forbid :when (mode :~A)))" name)
+                                 :format :sexp)
+                    (req "a" "x" (list (list "mode" (string-downcase name)))))))
+    (ng (symbol-anywhere-p name) "an unknown keyword is a name, not interned"))
+  (dolist (text '("(defpolicy s () (permit :action #S(foo)))"
+                  "(defpolicy f () #+sbcl (permit))"
+                  "(defpolicy l () (permit :when #1=(a b)) (ask :when #1#))"
+                  "(defpolicy b () `(permit))"
+                  "(defpolicy u () (permit :when (#:x)))"))
+    (ok (signals (load-policy text :format :sexp) 'policy-syntax-error) text)
+    (ok (eq :fallback (handler-bind ((policy-syntax-error
+                                       (lambda (c) (declare (ignore c)) (use-value :fallback))))
+                        (load-policy text :format :sexp)))
+        text))
+  (dolist (text '("(defpolicy a ()) ; tail" "  (defpolicy a ())  " "#| c |# (defpolicy a ())"))
+    (ok (equal "a" (policy-name (load-policy text :format :sexp))) text))
+  (dolist (text '("(defpolicy a ()))" "(defpolicy a ()) #|" "(defpolicy a ()) ("))
+    (ok (signals (load-policy text :format :sexp) 'policy-syntax-error) text)))
+
 (deftest unknown-format
   (ok (signals (load-policy "x: 1" :format :yaml) 'policy-format-unsupported)))

@@ -10,19 +10,17 @@
 ;;;           signals POLICY-FORMAT-UNSUPPORTED.
 ;;;
 ;;; :sexp  exactly one (defpolicy NAME (OPTION...) BODY...) form (parse.lisp),
-;;;        read as data, never evaluated: *READ-EVAL* NIL (so #. is refused),
-;;;        standard readtable, *PACKAGE* bound to a temporary package that is
-;;;        deleted afterwards, so no symbol is interned in any user package
-;;;        (keywords such as :confined are read as keywords). Before the
-;;;        package goes, each of its symbols is replaced: a DSL word
-;;;        (DEFPOLICY, PERMIT, ASK, FORBID, DEFAULT, GLOB, PREFIX, PATH, HOST,
-;;;        EXACT) by policy-protocol's symbol, any other by its downcased name
-;;;        (a string), so rule forms and error forms hold no uninterned
-;;;        symbols; each rule's condition is then kept in canonical form, as
-;;;        for data. A reader error, #., shared or circular structure (#n=),
-;;;        no form or more than one, or a first form that is not a DEFPOLICY
-;;;        list: POLICY-SYNTAX-ERROR (FORM: the text) with USE-VALUE (a value
-;;;        to return instead).
+;;;        read as data with sexp-protocol's SAFE-READ-SEXP: never evaluated,
+;;;        nothing interned. The DSL words (DEFPOLICY, PERMIT, ASK, FORBID,
+;;;        DEFAULT, GLOB, PREFIX, PATH, HOST, EXACT), NOT, AND, OR, the
+;;;        comparisons and the option keywords (+SEXP-SYMBOLS+) read as
+;;;        symbols; any other word, keyword or not, as its downcased name (a
+;;;        string). Each rule's condition is then kept in canonical form, as
+;;;        for data. A reader error, refused syntax (#., #S, #+/#-, #:,
+;;;        #n= labels, backquote, pkg::x, deep nesting), no form or more
+;;;        than one, or a first form that is not a DEFPOLICY list:
+;;;        POLICY-SYNTAX-ERROR (FORM: the text) with USE-VALUE (a value to
+;;;        return instead).
 ;;;
 ;;; :json / :toml  text decoded by json-protocol / toml-protocol
 ;;;        (*JSON-BACKEND* / *TOML-BACKEND*), through DECODE-POLICY-DATA,
@@ -107,101 +105,42 @@
 
 ;;; :sexp
 
-(defvar *%sexp-readtable*
-  (let ((rt (copy-readtable nil)))
-    (set-dispatch-macro-character
-     #\# #\S (lambda (stream char arg)
-               (declare (ignore char arg))
-               (error 'reader-error :stream stream))
-     rt)
-    rt)
-  "The standard readtable with #S refused (it would call a constructor).
-Made once at load; reading never changes it, so threads share it.")
-
-(defun %sexp-readtable () *%sexp-readtable*)
-
-(defvar *%package-lock* (bt2:make-lock :name "policy read packages")
-  "Makes finding a free name and making the package one step.")
-
-(defun %temporary-package ()
-  (bt2:with-lock-held (*%package-lock*)
-    (loop for name = (symbol-name (gensym "POLICY-PROTOCOL-READ-"))
-          unless (find-package name)
-            return (make-package name :use '("COMMON-LISP")))))
-
-(defun %foreign-symbol (form package)
-  "A symbol in FORM whose home is not PACKAGE, KEYWORD or COMMON-LISP, or NIL."
-  (let ((seen (make-hash-table :test 'eq))
-        (allowed (list package (find-package "KEYWORD") (find-package "COMMON-LISP"))))
-    (labels ((walk (x)
-               (cond ((symbolp x)
-                      (let ((home (symbol-package x)))
-                        (when (and home (not (member home allowed)))
-                          (return-from %foreign-symbol x))))
-                     ((consp x)
-                      (unless (gethash x seen)
-                        (setf (gethash x seen) t)
-                        (walk (car x))
-                        (walk (cdr x))))
-                     ((and (arrayp x) (not (stringp x)))
-                      (dotimes (i (array-total-size x))
-                        (walk (row-major-aref x i)))))))
-      (walk form)
-      nil)))
-
-(defparameter +sexp-heads+
-  '(defpolicy permit ask forbid default glob prefix path host exact)
-  "The DSL words that keep a symbol when sexp text is read (any others
-become strings; NOT, AND, OR and the comparisons are COMMON-LISP symbols).")
-
-(defun %detach-form (form package)
-  "FORM with every symbol of PACKAGE (the temporary read package) replaced:
-a DSL word by this package's symbol of that name, any other by its
-downcased name (a string), so nothing in the result refers to PACKAGE.
-Shared or circular structure (#n= #n#): :CIRCULAR."
-  (let ((seen (make-hash-table :test 'eq)))
-    (labels ((walk (x)
-               (cond ((and (symbolp x) (eq (symbol-package x) package))
-                      (or (find (symbol-name x) +sexp-heads+ :key #'symbol-name
-                                                              :test #'string=)
-                          (string-downcase (symbol-name x))))
-                     ((consp x)
-                      (when (gethash x seen)
-                        (return-from %detach-form :circular))
-                      (setf (gethash x seen) t)
-                      (cons (walk (car x)) (walk (cdr x))))
-                     (t x))))
-      (walk form))))
+(defparameter +sexp-symbols+
+  (append '(defpolicy permit ask forbid default glob prefix path host exact)
+          '(not and or < <= > >= =)
+          '(:id :action :resource :when :obligation :obligations :feedback :for-action
+            :combining :default :permit :ask :forbid :forbid-overrides :last-match
+            :glob :prefix :path :host :exact))
+  "The words sexp text reads as symbols: the DSL words (this package), the
+condition operators (COMMON-LISP) and the option keywords. Any other word,
+keyword or not, reads as its downcased name (a string).")
 
 (defun %read-defpolicy (text)
   "The one DEFPOLICY form in TEXT, read as data (see the file header)."
-  (let ((package (%temporary-package))
-        (eof '#:eof)
-        (form nil)
-        (problem nil))
-    (unwind-protect
-         (handler-case
-             (with-standard-io-syntax
-               (let ((*read-eval* nil)
-                     (*package* package)
-                     (*readtable* (%sexp-readtable)))
-                 (with-input-from-string (in text)
-                   (setf form (read in nil eof))
-                   (cond ((eq form eof)
-                          (setf problem "no form"))
-                         ((not (eq (read in nil eof) eof))
-                          (setf problem "more than one form"))
-                         ((not (and (consp form) (symbolp (first form))
-                                    (string= (symbol-name (first form)) "DEFPOLICY")))
-                          (setf problem "not a (defpolicy ...) form"))
-                         ((%foreign-symbol form package)
-                          (setf problem (format nil "the symbol ~A belongs to another package"
-                                                (symbol-name (%foreign-symbol form package)))))
-                         ((eq (setf form (%detach-form form package)) :circular)
-                          (setf problem "shared or circular structure (#n=)"))))))
-           ((or reader-error end-of-file package-error) (c)
-             (setf problem (format nil "cannot be read (~(~A~))" (type-of c)))))
-      (delete-package package))
+  (let ((form nil) (problem nil))
+    (handler-case
+        ;; The text inside a list, so one read takes every form; the rest
+        ;; of the stream must then be empty.
+        (with-input-from-string (in (concatenate 'string "(" text (string #\Newline) ")"))
+          (let ((forms (sexp-protocol:safe-read-sexp
+                        in :symbols +sexp-symbols+
+                        :unknown-symbol (lambda (name keywordp)
+                                          (declare (ignore keywordp))
+                                          (string-downcase name)))))
+            (cond ((peek-char t in nil nil)
+                   (setf problem "unbalanced parentheses"))
+                  ((null forms)
+                   (setf problem "no form"))
+                  ((rest forms)
+                   (setf problem "more than one form"))
+                  ((not (and (consp (first forms)) (eq (first (first forms)) 'defpolicy)))
+                   (setf problem "not a (defpolicy ...) form"))
+                  (t (setf form (first forms))))))
+      (sexp-protocol:sexp-unsafe-syntax (c)
+        (setf problem (format nil "refused syntax (~(~A~))"
+                              (sexp-protocol:sexp-unsafe-syntax-reason c))))
+      (serdes-protocol:serdes-decode-error ()
+        (setf problem "cannot be read")))
     (if problem
         (%unreadable text "~A" problem)
         form)))

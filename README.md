@@ -6,6 +6,13 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.6.0
+
+- `load-policy` on sexp text reads through sexp-protocol 0.5.0 `safe-read-sexp` (#15): nothing is interned, not even `pkg::x` or a new keyword; `#.`, `#S`, `#+`/`#-`, `#:`, `#n=`, backquote and deep nesting signal `policy-syntax-error` with `use-value`.
+- DSL words, `not` / `and` / `or`, comparisons and option keywords read as symbols; any other word as its downcased name: `(defpolicy plan-mode ...)` is named `"plan-mode"`, `(defpolicy "MyPolicy" ...)` keeps its case.
+- A package-qualified symbol (`cl:car`) is refused now.
+- Needs sexp-protocol 0.5.0.
+
 ### 0.5.0
 
 - Real thresholds (logic-protocol#18): in `(OP (REL ARG...) N)`, N and the context value V may be any finite real. A float is read exactly, as `(rational x)`, so `(>= (risk tool) 0.9d0)` decides as the double comparison does, also at the edges. JSON and TOML numbers work the same way. NaN and infinities are refused.
