@@ -65,6 +65,9 @@ integers as digits, names bare."
                (format s "Condition: ~A.~%" (%render-condition c)))))
           ((decision-default-p decision)
            (format s "No rule decided; the layer's default effect applies.~%"))
+          ((and (decision-layer decision)
+                (some #'%trace-abandoned-p (decision-trace decision)))
+           (format s "The deciding layer's query was abandoned on its budget; it forbids.~%"))
           (t
            (format s "There is no rule that decides this request; the caller's default applies.~%")))
     (when (decision-unmet-obligations decision)
@@ -152,6 +155,8 @@ return NIL; else return the string."
         (%ctx (format nil "context fact ~A" (%render-condition (rest fact))))
         (%req-action (format nil "request action ~S" (second fact)))
         (%req-resource (format nil "request resource ~S" (third fact)))
+        (%req-path (format nil "path ~S of ~S" (third fact) (res (second fact))))
+        (%req-host (format nil "host ~S of ~S" (third fact) (res (second fact))))
         (%req-host-suffix (format nil "host suffix ~S of ~S" (third fact) (res (second fact))))
         (%default (let ((d (%default-label policy (third fact))))
                     (format nil "no rule decided; default~@[ ~A~] (~A) applies"
