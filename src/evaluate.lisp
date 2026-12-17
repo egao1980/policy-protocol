@@ -14,8 +14,14 @@
 ;;;                                      none, so the value shows twice)
 ;;;   (%req-resource P RAW SLASHED)
 ;;;   (%ctx "rel" arg...)                each context fact, names normalized
-;;;   (%req-host-suffix P SUF)           SUF: the text after each "." of RAW
-;;;                                      (only for policies with a :host rule)
+;;;   (%req-path P CANON)                CANON: RAW as a canonical path
+;;;                                      (%CANONICAL-PATH; none when .. climbs
+;;;                                      above the start; only for policies
+;;;                                      with a :path rule)
+;;;   (%req-host P HOST)                 HOST: RAW lower-cased (ASCII), one
+;;;   (%req-host-suffix P SUF)           trailing dot dropped; SUF: the text
+;;;                                      after each "." of HOST (only for
+;;;                                      policies with a :host rule)
 ;;; Per rule I: (%action I), (%resource I P), (%holds I N) for condition node
 ;;; N (0 = the whole condition, 1..k = its top-level conjuncts in order),
 ;;; (%applies I E P); a comparison leaf N also derives (%cmp I N).
@@ -48,10 +54,8 @@ request string to the request atom."
     (nreverse bodies)))
 
 (defun %path-pattern (p)
-  (let ((p (%slash p)))
-    (if (and (> (length p) 1) (char= (char p (1- (length p))) #\/))
-        (subseq p 0 (1- (length p)))
-        p)))
+  "Canonical path pattern P (parse.lisp checked that it names a directory)."
+  (%canonical-path p))
 
 (defun %resource-bodies (pattern)
   "Bodies binding ?P (the resource position) for canonical PATTERN."
@@ -62,11 +66,12 @@ request string to the request atom."
           (:prefix `(((%req-resource ?p ?r ?s) (prefix ,arg ?r))))
           (:path (let ((p (%path-pattern arg)))
                    (if (string= p "/")
-                       `(((%req-resource ?p ?r ?s) (prefix "/" ?s)))
-                       `(((%req-resource ?p ?r ,p))
-                         ((%req-resource ?p ?r ?s) (prefix ,(concatenate 'string p "/") ?s))))))
-          (:host `(((%req-resource ?p ,arg ?s))
-                   ((%req-host-suffix ?p ,arg))))
+                       `(((%req-path ?p ?s) (prefix "/" ?s)))
+                       `(((%req-path ?p ,p))
+                         ((%req-path ?p ?s) (prefix ,(concatenate 'string p "/") ?s))))))
+          (:host (let ((h (%canonical-host arg)))
+                   `(((%req-host ?p ,h))
+                     ((%req-host-suffix ?p ,h)))))
           (:exact `(((%req-resource ?p ,arg ?s))))))))
 
 (defun %comparison-builtin (op)
@@ -217,11 +222,12 @@ value. The policy's lock is held only to compare and store."
 (defun %default-vector (policy)
   (%policy-cache policy :defaults (lambda () (coerce (%default-entries policy) 'vector))))
 
-(defun %has-host-p (policy)
-  (%policy-cache policy :host
+(defun %has-kind-p (policy kind)
+  "True when some rule of POLICY has a (KIND ...) resource pattern."
+  (%policy-cache policy kind
                  (lambda ()
                    (and (some (lambda (r) (let ((p (policy-rule-resource r)))
-                                            (and (consp p) (eq (first p) :host))))
+                                            (and (consp p) (eq (first p) kind))))
                               (policy-rules policy))
                         t))))
 
@@ -249,67 +255,103 @@ the same object on every later call."
      (loop for r in (request-resources request) for p from 0
            collect (list '%req-resource p r (%slash r)))
      (mapcar (lambda (f) (cons '%ctx f)) (request-context request))
-     (when (%has-host-p policy)
+     (when (%has-kind-p policy :path)
        (loop for r in (request-resources request) for p from 0
-             nconc (loop for dot = (position #\. r) then (position #\. r :start (1+ dot))
+             for c = (%canonical-path r)
+             when c collect (list '%req-path p c)))
+     (when (%has-kind-p policy :host)
+       (loop for r in (request-resources request) for p from 0
+             for h = (%canonical-host r)
+             collect (list '%req-host p h)
+             nconc (loop for dot = (position #\. h) then (position #\. h :start (1+ dot))
                          while dot
-                         collect (list '%req-host-suffix p (subseq r (1+ dot)))))))))
+                         collect (list '%req-host-suffix p (subseq h (1+ dot)))))))))
 
 ;;; One layer
 
 (defun %dedupe-equal (list)
   (remove-duplicates list :test #'equal :from-end t))
 
+(defun %layer-rows (program facts budget)
+  "→ (values ROWS ABANDONED-P): the layer's QUERY. A LOGIC-BUDGET-EXCEEDED
+reaches outer handlers with two restarts of ours in front of logic-protocol's:
+CONTINUE (the same: one more allowance, the answer stays complete) and
+USE-VALUE, which abandons the layer (ABANDONED-P true, no rows): a partial
+answer is never read as the layer's decision. Unhandled, the condition goes
+to the debugger with the same restarts."
+  (block layer
+    (values
+     (handler-bind ((logic-protocol:logic-budget-exceeded
+                      (lambda (c)
+                        (let ((more (find-restart 'continue c)))
+                          (restart-case (progn (signal c) (invoke-debugger c))
+                            (continue ()
+                              :report "Grant one more allowance of the budget and keep computing."
+                              :test (lambda (x) (declare (ignore x)) more)
+                              (invoke-restart more))
+                            (use-value (&optional value)
+                              :report "Abandon this policy layer: it decides :FORBID."
+                              :test (lambda (x) (or (null x) (eq x c)))
+                              (declare (ignore value))
+                              (return-from layer (values '() t))))))))
+       (logic-protocol:query program '(%out ?tag ?a ?b ?c) :assume facts :budget budget))
+     nil)))
+
 (defun %evaluate-layer (policy request budget)
   "→ (values POLICY-TRACE PERMIT-OBLIGATIONS). Effect, deciding resource and
 rule, default and applicable rules are the rows of one QUERY on the compiled
-program; Lisp maps positions to objects."
+program; Lisp maps positions to objects. A layer abandoned on its budget
+(%LAYER-ROWS) decides :FORBID with no rule."
   (let* ((program (policy-program policy))
-         (facts (%request-facts policy request))
-         (rows (mapcar (lambda (b) (mapcar #'cdr b))
-                       (logic-protocol:query program '(%out ?tag ?a ?b ?c)
-                                             :assume facts :budget budget)))
-         (rules (%rule-vector policy))
-         (resources (request-resources request)))
-    (flet ((tagged (tag) (remove tag rows :key #'first :test-not #'eq)))
-      (let* ((decides (first (tagged :decides)))
-             (default (first (tagged :default)))
-             (effect (cond (decides (third decides))
-                           (default (second default))
-                           (t :no-decision)))
-             (i (second decides))
-             (p (fourth decides))
-             (k (third default))
-             (named-default (and (not decides) default
-                                 (third (aref (%default-vector policy) k)))))
-        (values
-         (make-instance 'policy-trace
-                        :policy policy
-                        :effect effect
-                        :rule (cond (decides (aref rules i))
-                                    (named-default))
-                        :resource (and decides (nth p resources))
-                        :default-p (and (not decides) default t)
-                        :applicable (map 'list (lambda (k) (aref rules k))
-                                         (sort (remove-duplicates (mapcar #'second (tagged :applies)))
-                                               #'<))
-                        :proof (cond (decides
-                                      (logic-protocol:explain program `(%applies ,i ,effect ,p)
-                                                              :assume facts))
-                                     (named-default
-                                      (logic-protocol:explain program `(%default ,effect ,k)
-                                                              :assume facts)))
-                        :request request)
-         (when (and decides (eq effect :permit))
-           (let ((winners (remove :permit (tagged :winner) :key #'third :test-not #'eq)))
-             (%dedupe-equal
-              (loop for row in (sort (copy-list winners)
-                                     (lambda (a b)
-                                       (if (eq (policy-combining policy) :last-match)
-                                           (or (< (fourth a) (fourth b))
-                                               (and (= (fourth a) (fourth b)) (< (second a) (second b))))
-                                           (< (second a) (second b)))))
-                    append (copy-tree (policy-rule-obligations (aref rules (second row)))))))))))))
+         (facts (%request-facts policy request)))
+    (multiple-value-bind (raw abandoned) (%layer-rows program facts budget)
+      (when abandoned
+        (return-from %evaluate-layer
+          (values (make-instance 'policy-trace :policy policy :effect :forbid
+                                               :abandoned-p t :request request)
+                  '())))
+      (let ((rows (mapcar (lambda (b) (mapcar #'cdr b)) raw))
+            (rules (%rule-vector policy))
+            (resources (request-resources request)))
+        (flet ((tagged (tag) (remove tag rows :key #'first :test-not #'eq)))
+          (let* ((decides (first (tagged :decides)))
+                 (default (first (tagged :default)))
+                 (effect (cond (decides (third decides))
+                               (default (second default))
+                               (t :no-decision)))
+                 (i (second decides))
+                 (p (fourth decides))
+                 (k (third default))
+                 (named-default (and (not decides) default
+                                     (third (aref (%default-vector policy) k)))))
+            (values
+             (make-instance 'policy-trace
+                            :policy policy
+                            :effect effect
+                            :rule (cond (decides (aref rules i))
+                                        (named-default))
+                            :resource (and decides (nth p resources))
+                            :default-p (and (not decides) default t)
+                            :applicable (map 'list (lambda (k) (aref rules k))
+                                             (sort (remove-duplicates (mapcar #'second (tagged :applies)))
+                                                   #'<))
+                            :proof (cond (decides
+                                          (logic-protocol:explain program `(%applies ,i ,effect ,p)
+                                                                  :assume facts))
+                                         (named-default
+                                          (logic-protocol:explain program `(%default ,effect ,k)
+                                                                  :assume facts)))
+                            :request request)
+             (when (and decides (eq effect :permit))
+               (let ((winners (remove :permit (tagged :winner) :key #'third :test-not #'eq)))
+                 (%dedupe-equal
+                  (loop for row in (sort (copy-list winners)
+                                         (lambda (a b)
+                                           (if (eq (policy-combining policy) :last-match)
+                                               (or (< (fourth a) (fourth b))
+                                                   (and (= (fourth a) (fourth b)) (< (second a) (second b))))
+                                               (< (second a) (second b)))))
+                        append (copy-tree (policy-rule-obligations (aref rules (second row)))))))))))))))
 
 ;;; Layers
 
@@ -319,6 +361,9 @@ program; Lisp maps positions to objects."
 (defun %unmet-feedback (unmet)
   (format nil "Unmet obligation~P: the caller does not honour ~{~A~^, ~}."
           (length unmet) (%dedupe-equal (mapcar #'first unmet))))
+
+(defparameter +abandoned-feedback+
+  "The policy check stopped on its logic budget (USE-VALUE), so the request is forbidden.")
 
 (defun %decide (layers request budget obligations)
   (let* ((request (%coerce-request request))
@@ -353,7 +398,9 @@ program; Lisp maps positions to objects."
                        :unmet-obligations unmet
                        :feedback (cond (unmet (%unmet-feedback unmet))
                                        ((and rule (member result '(:ask :forbid)))
-                                        (policy-rule-feedback rule)))
+                                        (policy-rule-feedback rule))
+                                       ((and decider (%trace-abandoned-p decider))
+                                        +abandoned-feedback+))
                        :rule rule
                        :layer (and decider (trace-policy decider))
                        :resource (and decider (trace-resource decider))

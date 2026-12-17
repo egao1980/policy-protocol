@@ -163,6 +163,37 @@ with a reason string when C is invalid; it does not return."
       (rest c)
       (list c)))
 
+(defun %canonical-path (s)
+  "S as a canonical path: backslashes as slashes, empty and . segments
+dropped, .. resolved (at the root of an absolute path it stays at the root).
+A relative path that resolves to nothing is \".\"; one whose .. climbs
+above its start gives NIL."
+  (let* ((s (substitute #\/ #\\ s))
+         (absolute (and (plusp (length s)) (char= (char s 0) #\/)))
+         (kept '()))
+    (loop for start = 0 then (1+ end)
+          for end = (or (position #\/ s :start start) (length s))
+          for segment = (subseq s start end)
+          do (cond ((or (string= segment "") (string= segment ".")))
+                   ((string= segment "..")
+                    (cond (kept (pop kept))
+                          (absolute)
+                          (t (return-from %canonical-path nil))))
+                   (t (push segment kept)))
+          while (< end (length s)))
+    (let ((body (format nil "~{~A~^/~}" (reverse kept))))
+      (cond (absolute (concatenate 'string "/" body))
+            ((string= body "") ".")
+            (t body)))))
+
+(defun %canonical-host (s)
+  "S as a canonical host name: ASCII letters lower-cased, one trailing dot
+dropped."
+  (let ((h (map 'string (lambda (c) (if (char<= #\A c #\Z) (char-downcase c) c)) s)))
+    (if (and (plusp (length h)) (char= (char h (1- (length h))) #\.))
+        (subseq h 0 (1- (length h)))
+        h)))
+
 (defun %canonical-pattern (p fail)
   (cond ((stringp p) p)
         ((and (consp p) (%proper-list-p p) (= (length p) 2) (stringp (second p))
@@ -170,8 +201,16 @@ with a reason string when C is invalid; it does not return."
          (let ((kind (symbol-name (first p))))
            (cond ((string= kind "GLOB") (second p))
                  ((string= kind "PREFIX") (list :prefix (second p)))
-                 ((string= kind "PATH") (list :path (second p)))
-                 ((string= kind "HOST") (list :host (second p)))
+                 ((string= kind "PATH")
+                  (let ((c (%canonical-path (second p))))
+                    (unless (and c (string/= c "."))
+                      (funcall fail (format nil "path pattern ~S names no directory (empty, or .. above its start)"
+                                            (second p)))))
+                  (list :path (second p)))
+                 ((string= kind "HOST")
+                  (when (string= (%canonical-host (second p)) "")
+                    (funcall fail (format nil "host pattern ~S is empty" (second p))))
+                  (list :host (second p)))
                  ((string= kind "EXACT") (list :exact (second p)))
                  (t (funcall fail (format nil "unknown resource pattern kind ~S" (first p)))))))
         (t (funcall fail (format nil "~S is not a resource pattern" p)))))

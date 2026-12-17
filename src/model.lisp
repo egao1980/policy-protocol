@@ -40,15 +40,22 @@
 ;;;            "git status"). Actions use the same glob.
 ;;;   (:prefix "git ")  ((:prefix "git ")) the resource starts with the
 ;;;            string (case-sensitive, no backslash rewriting).
-;;;   (:path "src")  ((:path "src")) after rewriting backslashes to slashes on
-;;;            both sides and dropping one trailing "/" from the pattern
-;;;            (unless it is "/"): the resource equals the path or starts with
-;;;            path + "/". "src" matches "src", "src/a/b" and "src\\a", not
-;;;            "srcx/a" or "lib/src". "/" matches every resource starting "/".
+;;;   (:path "src")  ((:path "src")) both sides canonical first: backslashes
+;;;            as slashes, empty and "." segments dropped, ".." resolved ("/.."
+;;;            is "/"); a resource whose ".." climbs above its start matches no
+;;;            :path rule. Then the resource equals the path or starts with
+;;;            path + "/". "src" matches "src", "src/a/b", "src\\a", "./src//a"
+;;;            and "lib/../src/a", not "srcx/a", "lib/src" or "src/../etc".
+;;;            "/" matches every absolute resource. A pattern that names no
+;;;            directory ("", ".", "a/..", "..") is a POLICY-SYNTAX-ERROR.
+;;;            Text only: callers resolve symbolic links and the working
+;;;            directory themselves.
 ;;;   (:host "example.com")  ((:host "example.com")) the resource is the
-;;;            host or a subdomain of it: equal, or ends with "." + host.
-;;;            Case-sensitive (callers pass lower-case host names); no URL
-;;;            parsing: the resource is a host name.
+;;;            host or a subdomain of it: equal, or ends with "." + host,
+;;;            both sides with ASCII letters lower-cased and one trailing "."
+;;;            dropped. An empty host pattern is a POLICY-SYNTAX-ERROR. No URL
+;;;            parsing or IDNA mapping: the resource is a host name (callers
+;;;            pass A-labels for non-ASCII names).
 ;;;   (:exact "X-*")  ((:exact "X-*")) the resource equals the string, character
 ;;;            for character: no wildcards, no backslash rewriting. For data
 ;;;            whose *, ? or \ are plain characters (CORS header names).
@@ -187,7 +194,10 @@
 ;;; BUDGET (logic-protocol meters one call; a layer is one call). The
 ;;; one-time compilation and the deciding rule's proof are not metered.
 ;;; LOGIC-BUDGET-EXCEEDED and LOGIC-NO-BACKEND propagate with their
-;;; restarts (CONTINUE finishes the evaluation with the right decision).
+;;; restarts. For LOGIC-BUDGET-EXCEEDED: CONTINUE finishes the evaluation
+;;; with the right decision; USE-VALUE (whatever its value) abandons that
+;;; layer, which then decides :FORBID with no rule and a feedback string
+;;; saying so: a partial answer is never taken as a decision.
 ;;;
 ;;; THREADS. One policy (plain or layered) may be evaluated from many
 ;;; threads at once: EVALUATE-POLICY, DECISION-WHY-NOT, POLICY-EXPLAIN,
@@ -298,7 +308,9 @@ for data sources)."))
    (default-p :initarg :default-p :initform nil :reader trace-default-p)
    (proof :initarg :proof :initform nil :reader trace-proof)
    (applicable :initarg :applicable :initform '() :reader trace-applicable-rules)
-   (request :initarg :request :initform nil :reader %trace-request))
+   (request :initarg :request :initform nil :reader %trace-request)
+   (abandoned-p :initarg :abandoned-p :initform nil :reader %trace-abandoned-p
+                :documentation "True when the layer's query was abandoned on its budget."))
   (:documentation "One layer's part of a decision."))
 
 (defclass policy-why-not ()

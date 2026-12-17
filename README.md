@@ -6,6 +6,11 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.6.1
+
+- Budget `use-value` fails closed (#17): `use-value` on a `logic-budget-exceeded` inside `evaluate-policy` now abandons that layer, which decides `:forbid` with no rule and a feedback string. Before, the given value (e.g. `logic-error-partial`) was read as the layer's full answer and a forbid could come out `:no-decision`. `continue` is unchanged.
+- `:path` and `:host` compare canonical forms (#18). `:path`: `.`/`..` segments and repeated slashes resolved on both sides; a resource whose `..` climbs above its start matches no `:path` rule. `:host`: ASCII lower-cased, one trailing dot dropped, on both sides. `(:path "")`, `(:path ".")`, `(:path "..")` and `(:host "")` now signal `policy-syntax-error`. Callers still resolve symlinks and the working directory.
+
 ### 0.6.0
 
 - `load-policy` on sexp text reads through sexp-protocol 0.5.0 `safe-read-sexp` (#15): nothing is interned, not even `pkg::x` or a new keyword; `#.`, `#S`, `#+`/`#-`, `#:`, `#n=`, backquote and deep nesting signal `policy-syntax-error` with `use-value`.
