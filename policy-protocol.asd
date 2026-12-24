@@ -27,7 +27,7 @@
   :description "Contract tests: ai-agent-protocol golden permissions (:last-match), combining and layers, plan mode, obligations, traces, data loading, invalid policies, analysis stubs, per-request cost, exact patterns, named defaults, thresholds, proof text, action-scoped defaults, many threads on one policy"
   :depends-on ("policy-protocol" "policy-protocol/settings"
                (:version "logic-backend-datalog" "0.6.0")
-               "json-backend-jzon" "toml-backend-tomlet" "bordeaux-threads" "rove")
+               "json-backend-jzon" "toml-backend-tomlet" "bordeaux-threads" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
