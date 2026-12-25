@@ -6,6 +6,10 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.8.1
+
+- The `policy-to-lisp` form holds no character objects (#28). 0.8.0 had `#\?`, which SBCL prints as `#\QUESTION_MARK` under `with-standard-io-syntax`; committed generated files are again plain portable text.
+
 ### 0.8.0
 
 - `policy-relations` (#21): the context relations a policy's rule conditions read, every layer included. `(policy-relations p)` → `("mode" "risk")`: lower-case strings, each once, sorted, a fresh list. Takes a policy, a layered policy or a `defpolicy` name; anything else signals `policy-error`. Needs no logic backend.

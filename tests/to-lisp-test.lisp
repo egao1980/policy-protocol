@@ -237,6 +237,18 @@
                           (let ((*package* home)) (read-from-string text))))
           (format nil "~a: reads back EQUAL" (second src))))))
 
+(deftest to-lisp-form-has-no-characters
+  ;; #28: SBCL prints #\? as #\QUESTION_MARK under WITH-STANDARD-IO-SYNTAX.
+  (let* ((form (policy-to-lisp (parse-policy *limits-form*) :function-name (compiled-name "no chars")))
+         (chars '()))
+    (labels ((walk (x)
+               (cond ((characterp x) (push x chars))
+                     ((consp x) (walk (car x)) (walk (cdr x))))))
+      (walk form))
+    (ok (null chars) (format nil "no character objects, found ~s" chars))
+    (ok (null (search "#\\" (with-standard-io-syntax (prin1-to-string form))))
+        "the printed form has no #\\ character syntax")))
+
 (deftest to-lisp-is-deterministic
   (let ((name (compiled-name "same")))
     (ok (equal (policy-to-lisp (parse-policy *domains-form*) :function-name name)
