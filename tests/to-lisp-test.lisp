@@ -159,6 +159,31 @@
                         (let ((*package* home)) (read-from-string text))))
           "prints and reads back EQUAL"))))
 
+(defun form-strings (form)
+  (let ((out '()))
+    (labels ((walk (x)
+               (cond ((stringp x) (push x out))
+                     ((consp x) (walk (car x)) (walk (cdr x))))))
+      (walk form))
+    out))
+
+(deftest to-lisp-strings-are-portable
+  ;; #24: SBCL base-strings print as #A((n) BASE-CHAR . "...") under
+  ;; WITH-STANDARD-IO-SYNTAX, which only SBCL reads back.
+  (dolist (src (list *sandbox-form* *domains-form* *limits-form* *open-form*))
+    (let* ((name (compiled-name "portable"))
+           (form (policy-to-lisp (parse-policy src) :function-name name))
+           (home (symbol-package name))
+           (text (with-standard-io-syntax
+                     (let ((*package* home)) (prin1-to-string form)))))
+      (ok (form-strings form) (format nil "~a has strings" (second src)))
+      (ok (every (lambda (s) (typep s '(simple-array character (*)))) (form-strings form))
+          (format nil "~a: every string is a (simple-array character (*))" (second src)))
+      (ok (null (search "#A" text)) (format nil "~a: no #A in the printed form" (second src)))
+      (ok (equal form (with-standard-io-syntax
+                          (let ((*package* home)) (read-from-string text))))
+          (format nil "~a: reads back EQUAL" (second src))))))
+
 (deftest to-lisp-is-deterministic
   (let ((name (compiled-name "same")))
     (ok (equal (policy-to-lisp (parse-policy *domains-form*) :function-name name)

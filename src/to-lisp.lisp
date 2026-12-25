@@ -148,7 +148,9 @@ the subset: layers outer first, rules in order, then scoped defaults."
 
 (defun %to-lisp-localize (tree function-name body)
   "A fresh copy of TREE: %FUNCTION-NAME% and %BODY% filled in, this
-package's symbols re-interned in FUNCTION-NAME's package, strings copied."
+package's symbols re-interned in FUNCTION-NAME's package, strings copied
+as (SIMPLE-ARRAY CHARACTER (*)): an SBCL base-string prints as #A under
+WITH-STANDARD-IO-SYNTAX, which other Lisps cannot read (#24)."
   (let ((home (symbol-package function-name))
         (own (find-package '#:policy-protocol))
         (seen '()))
@@ -165,7 +167,7 @@ package's symbols re-interned in FUNCTION-NAME's package, strings copied."
                (cond ((consp x) (cons (walk (car x)) (walk (cdr x))))
                      ((eq x '%function-name%) function-name)
                      ((eq x '%body%) (walk body))
-                     ((stringp x) (copy-seq x))
+                     ((stringp x) (make-array (length x) :element-type 'character :initial-contents x))
                      ((and (symbolp x) (eq (symbol-package x) own)) (local x))
                      (t x))))
       (walk tree))))

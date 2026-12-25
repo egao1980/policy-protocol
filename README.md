@@ -6,6 +6,10 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.7.1
+
+- `policy-to-lisp` strings are plain `(simple-array character (*))` (#24). On SBCL fact names were base-strings, printed as `#A((n) BASE-CHAR . "...")` under `with-standard-io-syntax`, which CCL and ABCL cannot read. A form printed on SBCL now reads and runs on CCL and ABCL.
+
 ### 0.7.0
 
 - `policy-to-lisp` (#22): a policy or layered policy → one plain `(defun NAME (CONTEXT) ...)` form to commit. It returns the effect and deciding rule id `evaluate-policy` gives on that context, and loads and runs without policy-protocol or a logic backend.
