@@ -4,18 +4,16 @@ test-system: policy-protocol/tests
 brief: ../cl-stack/docs/capabilities/logic.md
 ---
 
-# policy-protocol 0.7.0: `policy-to-lisp` (#22)
+# policy-protocol 0.8.0: `policy-relations` (#21)
 
-Brief section: "Policies as plain Lisp (policy-protocol 0.7.0, contracted)" in `cl-stack/docs/capabilities/logic.md` (branch `agent/policy-to-lisp-brief-3936` of egao1980/cl-stack until it merges). Its locked decisions stay locked.
+Brief section: "Relations a policy reads (policy-protocol 0.8.0)" in cl-stack `docs/capabilities/logic.md`, on cl-stack branch `agent/policy-relations-brief-3b7d` (check it out at `../cl-stack` or read it from that branch). Locked decisions there stay locked.
 
-Implement:
+- `policy-relations` (exported): policy, layered policy or `defpolicy` name → the context relation names its rule conditions read; lower-case strings, each once, sorted by `string<`, a fresh list. Undefined name or other object: `policy-error`.
+- `policy-rule-relations` (exported): the same for one `policy-rule`; defaults → NIL; not a `policy-rule` → `type-error`.
+- Names as in model.lisp; thresholds read their atom's relation; `(op arg arg)` with plain arguments is an atom (relation `"<"` etc.); relations under `not` / `and` / `or` count; never arguments.
+- Docstrings; a short semantics note in the `src/` file header where it lives.
+- README "Changes" entry for 0.8.0, `:version "0.8.0"` in the `.asd`.
 
-- `policy-to-lisp` (exported): policy or layered policy → one `(defun FUNCTION-NAME (CONTEXT) ...)` form; the function returns effect and deciding rule id exactly as `evaluate-policy` decides on that context.
-- `policy-compile-unsupported` (exported), a `policy-error` with `policy-error-form` and `policy-error-reason`, for rules outside the subset (action glob, resource pattern, obligations) and action-scoped defaults.
-- `type-error` for a FUNCTION-NAME that is not a non-NIL symbol.
-- The form: only CL symbols, keywords and symbols of FUNCTION-NAME's package; only conses, symbols, strings, characters, rationals; print / read round trip; deterministic; no logic backend needed to generate or to run.
-- README "Changes" entry for 0.7.0, `:version "0.7.0"` in the `.asd`.
+Acceptance: `tests/relations-test.lisp` (sealed) plus the existing suite, unchanged.
 
-Acceptance: `tests/to-lisp-test.lisp` (sealed) plus the existing suite, unchanged.
-
-Out of scope: action globs, resource patterns, obligations and feedback in generated code (later slice); proofs or `policy-explain` text from the generated function.
+Out of scope: command-protocol's switch to `policy-relations` (separate issue on command-protocol after the release); relations of actions or resources.
