@@ -51,7 +51,8 @@
                (:file "scoped-default-test")
                (:file "concurrency-test")
                (:file "budget-restart-test")
-               (:file "canonical-resource-test"))
+               (:file "canonical-resource-test")
+               (:file "to-lisp-test"))
   :perform (test-op (o c)
              ;; Policies evaluate on the default Datalog backend.
              (let ((ok (progv (list (find-symbol* :*logic-backend* :logic-protocol))
