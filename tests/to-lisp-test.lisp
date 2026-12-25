@@ -109,6 +109,29 @@
           (push (list context want got) bad))))
     (ok (null bad) (format nil "~a: ~d contexts differ, e.g. ~s" label (length bad) (first bad)))))
 
+(deftest-parametrize to-lisp-reads-only-policy-relations
+    ((label form facts)
+     ("sandbox" *sandbox-form* *sandbox-facts*)
+     ("domains" *domains-form* *domains-facts*)
+     ("limits" *limits-form* *limits-facts*)
+     ("open" *open-form* *open-facts*))
+  ;; #21: the generated code decides on the facts of POLICY-RELATIONS only,
+  ;; and names each of them.
+  (let* ((policy (parse-policy form))
+         (relations (policy-relations policy))
+         (fn (compile-policy-function policy (compiled-name (format nil "relations ~a" label))))
+         (unread '((unread-relation x) (unread-relation 7)))
+         (bad '()))
+    (dolist (context (subsets facts))
+      (let ((want (multiple-value-list (funcall fn context)))
+            (got (multiple-value-list (funcall fn (append unread context)))))
+        (unless (equal want got)
+          (push (list context want got) bad))))
+    (ok (null bad) (format nil "~a: a fact outside ~s changes ~d decisions" label relations (length bad)))
+    (ok (subsetp relations (form-strings (policy-to-lisp policy :function-name (compiled-name (format nil "named ~a" label))))
+                 :test #'string=)
+        (format nil "~a: the form names every relation" label))))
+
 (deftest to-lisp-literal-decisions
   (let ((fn (compile-policy-function (parse-policy *domains-form*) (compiled-name "literal-domains"))))
     (ok (equal '(:forbid "user-deny") (multiple-value-list (funcall fn '((anchor) (user deny) (admin trust)))))

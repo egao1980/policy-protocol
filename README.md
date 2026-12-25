@@ -6,6 +6,12 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.8.0
+
+- `policy-relations` (#21): the context relations a policy's rule conditions read, every layer included. `(policy-relations p)` → `("mode" "risk")`: lower-case strings, each once, sorted, a fresh list. Takes a policy, a layered policy or a `defpolicy` name; anything else signals `policy-error`. Needs no logic backend.
+- `policy-rule-relations`: the same for one `policy-rule`; defaults read nothing; not a rule signals `type-error`.
+- Thresholds read their atom's relation; `(< a b)` with plain arguments is an atom (`"<"`); `not` / `and` / `or` are walked. The code `policy-to-lisp` writes reads only these relations.
+
 ### 0.7.1
 
 - `policy-to-lisp` strings are plain `(simple-array character (*))` (#24). On SBCL fact names were base-strings, printed as `#A((n) BASE-CHAR . "...")` under `with-standard-io-syntax`, which CCL and ABCL cannot read. A form printed on SBCL now reads and runs on CCL and ABCL.
