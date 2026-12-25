@@ -37,7 +37,7 @@
              (and x (symbolp x)
                   (or (keywordp x)
                       (let ((n (symbol-name x)))
-                        (not (and (> (length n) 1) (char= (char n 0) #\?)))))))
+                        (not (and (> (length n) 1) (string= n "?" :end1 1)))))))
            (finite-real-p (x)
              (or (rationalp x)
                  (and (floatp x) (<= (- most-positive-long-float) x most-positive-long-float)))))
