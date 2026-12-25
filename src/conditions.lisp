@@ -62,6 +62,19 @@ condition, or the source text that could not be read.")
              (format s "~S needs an analysis backend (the SAT bridge, logic-protocol/sat, lands in a later policy-protocol release, L2)"
                      (policy-error-operation c)))))
 
+(define-condition policy-compile-unsupported (policy-error)
+  ((form :initarg :form :initform nil :reader policy-error-form
+         :documentation "The rule's POLICY-RULE-FORM (or the default's).")
+   (reason :initarg :reason :initform "" :reader policy-error-reason
+           :documentation "A sentence saying what is outside the subset."))
+  (:documentation "POLICY-TO-LISP met a rule or default it does not compile
+(action glob, resource pattern, obligation, action-scoped default).
+POLICY-ERROR-POLICY is the layer. No restarts: a function that left the rule
+out would decide differently from the policy.")
+  (:report (lambda (c s)
+             (format s "Cannot compile ~S to Lisp: ~A"
+                     (policy-error-form c) (policy-error-reason c)))))
+
 (defun skip-rule (&optional condition)
   "Invoke the SKIP-RULE restart (see the file header) for CONDITION, if any is
 active; else return NIL."

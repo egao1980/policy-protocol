@@ -8,6 +8,7 @@
    #:policy-request-error
    #:policy-format-unsupported #:policy-error-format
    #:policy-analysis-unavailable #:policy-error-operation
+   #:policy-compile-unsupported
    ;; restarts (conditions.lisp); USE-VALUE is CL's
    #:skip-rule
    ;; model (model.lisp)
@@ -33,6 +34,8 @@
    #:defpolicy #:parse-policy #:make-policy #:make-layered-policy #:find-policy
    ;; evaluating (evaluate.lisp, explain.lisp)
    #:evaluate-policy #:decision-why-not #:policy-explain #:policy-proof-text
+   ;; plain Lisp (to-lisp.lisp)
+   #:policy-to-lisp
    ;; data (load.lisp; JSON / TOML in the policy-protocol/settings system)
    #:load-policy #:decode-policy-data #:policy-to-json
    ;; analysis (analysis.lisp; methods land in L2)

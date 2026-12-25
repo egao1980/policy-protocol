@@ -6,6 +6,13 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.7.0
+
+- `policy-to-lisp` (#22): a policy or layered policy → one plain `(defun NAME (CONTEXT) ...)` form to commit. It returns the effect and deciding rule id `evaluate-policy` gives on that context, and loads and runs without policy-protocol or a logic backend.
+- The form holds only CL symbols, keywords and symbols of NAME's package (its locals are interned there), and strings and rationals. It prints and reads back `equal`; the same policy always gives the same form.
+- Subset: rules on action `"*"` and resource `"*"` with no obligations; defaults for every action. An action glob, a resource pattern, an obligation or an action-scoped default signals the new `policy-compile-unsupported` (a `policy-error` with `policy-error-form` and `policy-error-reason`; no restarts).
+- A NAME that is not a non-NIL symbol with a home package (`keyword` and `common-lisp` excluded) signals `type-error`.
+
 ### 0.6.1
 
 - Budget `use-value` fails closed (#17): `use-value` on a `logic-budget-exceeded` inside `evaluate-policy` now abandons that layer, which decides `:forbid` with no rule and a feedback string. Before, the given value (e.g. `logic-error-partial`) was read as the layer's full answer and a forbid could come out `:no-decision`. `continue` is unchanged.
