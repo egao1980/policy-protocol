@@ -11,6 +11,7 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 - `policy-relations` (#21): the context relations a policy's rule conditions read, every layer included. `(policy-relations p)` → `("mode" "risk")`: lower-case strings, each once, sorted, a fresh list. Takes a policy, a layered policy or a `defpolicy` name; anything else signals `policy-error`. Needs no logic backend.
 - `policy-rule-relations`: the same for one `policy-rule`; defaults read nothing; not a rule signals `type-error`.
 - Thresholds read their atom's relation; `(< a b)` with plain arguments is an atom (`"<"`); `not` / `and` / `or` are walked. The code `policy-to-lisp` writes reads only these relations.
+- `policy-to-lisp` code checks its context as `evaluate-policy` does (#26). A fact like `(:mode nil)`, a logic variable, a character or nested-list argument, or a context that is not a proper list signals an `error` (a `simple-error`: the form loads without policy-protocol, so it cannot name `policy-request-error`). Before, `nil` read as the name `"nil"`.
 
 ### 0.7.1
 

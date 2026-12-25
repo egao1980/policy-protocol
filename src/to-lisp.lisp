@@ -24,29 +24,50 @@
 ;;; defaults for every action. Anything else signals
 ;;; POLICY-COMPILE-UNSUPPORTED (no restarts) before a form is built.
 ;;;
-;;; The function does not check CONTEXT: a fact that is not a list gives
-;;; CL's own error from MAPCAR; a NIL argument reads as the name "nil".
+;;; The function checks CONTEXT as EVALUATE-POLICY does (#26): a context
+;;; that is not a proper list, or a fact that is not a ground atom (REL
+;;; ARG...) of names and numbers (model.lisp: REQUESTS), signals an ERROR
+;;; (a SIMPLE-ERROR: the form cannot name POLICY-REQUEST-ERROR).
 
 (defparameter +to-lisp-template+
   '(defun %function-name% (context)
-     (let ((facts (mapcar (lambda (fact)
-                            (mapcar (lambda (x)
-                                      (cond ((rationalp x) x)
-                                            ((floatp x) (rational x))
-                                            (t (string-downcase (string x)))))
-                                    fact))
-                          context)))
-       (declare (ignorable facts))
-       (flet ((compares (op prefix n)
-                (some (lambda (fact)
-                        (let ((x (car (last fact))))
-                          (and (= (length fact) (1+ (length prefix)))
-                               (equal prefix (butlast fact))
-                               (rationalp x)
-                               (funcall op x n))))
-                      facts)))
-         (declare (ignorable (function compares)))
-         %body%)))
+    (flet ((proper-list-p (x)
+             (and (listp x) (handler-case (list-length x) (type-error () nil)) t))
+           (constant-symbol-p (x)
+             (and x (symbolp x)
+                  (or (keywordp x)
+                      (let ((n (symbol-name x)))
+                        (not (and (> (length n) 1) (char= (char n 0) #\?)))))))
+           (finite-real-p (x)
+             (or (rationalp x)
+                 (and (floatp x) (<= (- most-positive-long-float) x most-positive-long-float)))))
+      (unless (proper-list-p context)
+        (error "~S: the context must be a list of facts" context))
+      (let ((facts (mapcar (lambda (fact)
+                             (unless (and (consp fact) (proper-list-p fact)
+                                          (or (stringp (first fact)) (constant-symbol-p (first fact)))
+                                          (every (lambda (x)
+                                                   (or (stringp x) (finite-real-p x) (constant-symbol-p x)))
+                                                 (rest fact)))
+                               (error "~S: a context fact is a ground atom (REL ARG...) of names and numbers"
+                                      fact))
+                             (mapcar (lambda (x)
+                                       (cond ((rationalp x) x)
+                                             ((floatp x) (rational x))
+                                             (t (string-downcase (string x)))))
+                                     fact))
+                           context)))
+        (declare (ignorable facts))
+        (flet ((compares (op prefix n)
+                 (some (lambda (fact)
+                         (let ((x (car (last fact))))
+                           (and (= (length fact) (1+ (length prefix)))
+                                (equal prefix (butlast fact))
+                                (rationalp x)
+                                (funcall op x n))))
+                       facts)))
+          (declare (ignorable (function compares)))
+          %body%))))
   "The generated DEFUN. Symbols of this package other than the two
 placeholders are locals, re-interned by name in the function name's package.")
 
