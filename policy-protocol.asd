@@ -1,5 +1,5 @@
 (defsystem "policy-protocol"
-  :version "0.6.1"
+  :version "0.7.0"
   :description "CLOS policy protocol for cl-stack: permit / forbid / ask, layers, obligations, explained decisions on logic-protocol (Track L)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -11,6 +11,7 @@
                (:file "model")
                (:file "parse")
                (:file "evaluate")
+               (:file "to-lisp")
                (:file "explain")
                (:file "load")
                (:file "analysis"))
@@ -51,7 +52,8 @@
                (:file "scoped-default-test")
                (:file "concurrency-test")
                (:file "budget-restart-test")
-               (:file "canonical-resource-test"))
+               (:file "canonical-resource-test")
+               (:file "to-lisp-test"))
   :perform (test-op (o c)
              ;; Policies evaluate on the default Datalog backend.
              (let ((ok (progv (list (find-symbol* :*logic-backend* :logic-protocol))
