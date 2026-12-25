@@ -40,6 +40,8 @@
    #:load-policy #:decode-policy-data #:policy-to-json
    ;; analysis (analysis.lisp; methods land in L2)
    #:policy-conflicts #:policy-unreachable-rules #:policy-subsumes-p
-   #:policy-equivalent-p))
+   #:policy-equivalent-p
+   #:policy-relations
+   #:policy-rule-relations))
 
 (in-package #:policy-protocol)
