@@ -71,9 +71,10 @@
 ;;;                   when the context has some fact (REL ARG... V), one
 ;;;                   argument longer than the atom, whose V is a number with
 ;;;                   V OP N (e.g. (>= (in-progress client) 3) and the fact
-;;;                   (in-progress client 4)). A V that is not a number never compares;
-;;;                   with no such fact the comparison is false (its negation
-;;;                   true). (OP ARG ARG) with plain arguments stays an atom.
+;;;                   (in-progress client 4)). With no such fact the comparison
+;;;                   is false (its negation true). A fact (REL ARG... V) whose V
+;;;                   is no number makes the layer :FORBID (NOT A NUMBER, below).
+;;;                   (OP ARG ARG) with plain arguments stays an atom.
 ;;;   (not C)         ((:not C))
 ;;;   (and C C...)    ((:and C...)) at least one operand
 ;;;   (or C C...)     ((:or C...)) at least one operand
@@ -142,6 +143,15 @@
 ;;;   its DECISION-WHY-NOT, when it did not decide: :ACTION when its glob
 ;;;   does not match the action, else :OVERRIDDEN (a rule or an earlier
 ;;;   default decided).
+;;;
+;;; NOT A NUMBER (0.9.0). A comparison (OP (REL ARG...) N) in a rule whose
+;;; action matches and whose resource pattern matches some resource, met by a
+;;; context fact (REL ARG... V) with V no number, makes the layer decide
+;;; :FORBID, whatever the rule's effect, the combining mode, the rest of the
+;;; condition and the other rules (a rule that cannot be checked is neither
+;;; skipped nor true). The first such rule (policy order) is the deciding
+;;; rule; the feedback names it and the fact, never the value, in place of
+;;; the rule's own feedback. An absent fact is an ordinary non-match.
 ;;;
 ;;; LAYERS. MAKE-LAYERED-POLICY takes layers outer first (a layered policy
 ;;; given as a layer is flattened in place). Each layer is evaluated on its
@@ -310,7 +320,10 @@ for data sources)."))
    (applicable :initarg :applicable :initform '() :reader trace-applicable-rules)
    (request :initarg :request :initform nil :reader %trace-request)
    (abandoned-p :initarg :abandoned-p :initform nil :reader %trace-abandoned-p
-                :documentation "True when the layer's query was abandoned on its budget."))
+                :documentation "True when the layer's query was abandoned on its budget.")
+   (bad-fact :initarg :bad-fact :initform nil :reader %trace-bad-fact
+             :documentation "The canonical atom (REL ARG...) whose value is no number, when
+that made the layer :FORBID; else NIL."))
   (:documentation "One layer's part of a decision."))
 
 (defclass policy-why-not ()

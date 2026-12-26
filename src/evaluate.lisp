@@ -82,7 +82,8 @@ request string to the request atom."
   "Rules for (%holds I N): node 0 is the AND of nodes 1..k (the CONJUNCTS,
 canonical); inner nodes are numbered after k. Negation is pushed down to the
 leaves, each gated by (%action I). A comparison leaf (OP (REL ARG...) N)
-goes through (%cmp I N): some context fact (REL ARG... V) with V OP N.
+goes through (%cmp I N): some context fact (REL ARG... V) with V OP N; and
+(%bad I N P): some such fact has a V that is no number.
 Second value: an alist node → the canonical condition it stands for."
   (let ((next (1+ (length conjuncts)))
         (out '())
@@ -104,6 +105,9 @@ Second value: an alist node → the canonical condition it stands for."
                  ((:< :<= :> :>= :=)
                   (push `(rule (%cmp ,i ,id) :- (%action ,i) (%ctx ,@(second c) ?v)
                                (,(%comparison-builtin (first c)) ?v ,(third c)))
+                        out)
+                  (push `(rule (%bad ,i ,id ?p) :- (%resource ,i ?p) (%ctx ,@(second c) ?v)
+                               (%not-number ?v))
                         out)
                   (push (if neg
                             `(rule (%holds ,i ,id) :- (%action ,i) (not (%cmp ,i ,id)))
@@ -193,6 +197,8 @@ default's glob does."
        (:forbid-overrides +forbid-overrides-rules+)
        (:last-match +last-match-rules+))
      +combining-rules+
+     (when (%compares-p policy)
+       '((rule (%out :bad ?i ?n ?p) :- (%bad ?i ?n ?p))))
      (when entries (%default-rules entries)))))
 
 (defun %install-once (policy read write compute)
@@ -231,6 +237,24 @@ value. The policy's lock is held only to compare and store."
                               (policy-rules policy))
                         t))))
 
+(defun %condition-compared (c)
+  "The atoms (REL ARG...) that comparisons in canonical condition C read, each
+once, in order."
+  (cond ((null c) '())
+        ((member (first c) '(:not :and :or))
+         (remove-duplicates (mapcan #'%condition-compared (rest c))
+                            :test #'equal :from-end t))
+        ((member (first c) '(:< :<= :> :>= :=)) (list (second c)))
+        (t '())))
+
+(defun %compares-p (policy)
+  "True when some rule of POLICY has a comparison."
+  (%policy-cache policy :compares
+                 (lambda ()
+                   (and (some (lambda (r) (%condition-compared (%rule-canonical-condition r)))
+                              (policy-rules policy))
+                        t))))
+
 (defun policy-program (policy)
   "POLICY's compiled logic-protocol PROGRAM, made on first use with
 logic-protocol:*LOGIC-BACKEND* (LOGIC-NO-BACKEND when there is none) and
@@ -255,6 +279,11 @@ the same object on every later call."
      (loop for r in (request-resources request) for p from 0
            collect (list '%req-resource p r (%slash r)))
      (mapcar (lambda (f) (cons '%ctx f)) (request-context request))
+     (when (%compares-p policy)
+       (loop for f in (request-context request)
+             for v = (first (last f))
+             when (and (rest f) (not (numberp v)))
+               collect (list '%not-number v)))
      (when (%has-kind-p policy :path)
        (loop for r in (request-resources request) for p from 0
              for c = (%canonical-path r)
@@ -297,6 +326,23 @@ to the debugger with the same restarts."
        (logic-protocol:query program '(%out ?tag ?a ?b ?c) :assume facts :budget budget))
      nil)))
 
+(defun %bad-value-trace (policy request bad program facts)
+  "The POLICY-TRACE of a layer where a comparison met a value that is no number
+(#30). BAD: rows (:BAD I N P), rule I's comparison node N, resource P. The
+first rule (policy order) decides :FORBID, whatever its own effect."
+  (destructuring-bind (i n p)
+      (rest (first (sort (copy-list bad)
+                         (lambda (a b)
+                           (loop for x in (rest a) for y in (rest b)
+                                 unless (= x y) return (< x y))))))
+    (let ((rule (aref (%rule-vector policy) i)))
+      (make-instance 'policy-trace
+                     :policy policy :effect :forbid :request request
+                     :rule rule :applicable (list rule)
+                     :resource (nth p (request-resources request))
+                     :bad-fact (second (%node-comparison policy i n))
+                     :proof (logic-protocol:explain program (list '%bad i n p) :assume facts)))))
+
 (defun %evaluate-layer (policy request budget)
   "→ (values POLICY-TRACE PERMIT-OBLIGATIONS). Effect, deciding resource and
 rule, default and applicable rules are the rows of one QUERY on the compiled
@@ -314,6 +360,10 @@ program; Lisp maps positions to objects. A layer abandoned on its budget
             (rules (%rule-vector policy))
             (resources (request-resources request)))
         (flet ((tagged (tag) (remove tag rows :key #'first :test-not #'eq)))
+          (let ((bad (tagged :bad)))
+            (when bad
+              (return-from %evaluate-layer
+                (values (%bad-value-trace policy request bad program facts) '()))))
           (let* ((decides (first (tagged :decides)))
                  (default (first (tagged :default)))
                  (effect (cond (decides (third decides))
@@ -365,6 +415,11 @@ program; Lisp maps positions to objects. A layer abandoned on its budget
 (defparameter +abandoned-feedback+
   "The policy check stopped on its logic budget (USE-VALUE), so the request is forbidden.")
 
+(defun %bad-value-feedback (trace)
+  "Names the rule and the fact, never the fact's value."
+  (format nil "The context fact ~A is not a number, so rule ~A cannot compare it and the request is forbidden."
+          (%render-condition (%trace-bad-fact trace)) (policy-rule-id (trace-rule trace))))
+
 (defun %decide (layers request budget obligations)
   (let* ((request (%coerce-request request))
          (traces '())
@@ -397,6 +452,8 @@ program; Lisp maps positions to objects. A layer abandoned on its budget
                        :obligations (if unmet '() obs)
                        :unmet-obligations unmet
                        :feedback (cond (unmet (%unmet-feedback unmet))
+                                       ((and decider (%trace-bad-fact decider))
+                                        (%bad-value-feedback decider))
                                        ((and rule (member result '(:ask :forbid)))
                                         (policy-rule-feedback rule))
                                        ((and decider (%trace-abandoned-p decider))

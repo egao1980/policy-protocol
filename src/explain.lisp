@@ -53,6 +53,9 @@ integers as digits, names bare."
                    (policy-rule-id rule) (%effect-text (policy-rule-effect rule))
                    (let ((glob (policy-rule-action rule)))
                      (and (not (equal glob "*")) glob))))
+          ((and rule (%trace-bad-fact (find layer (decision-trace decision) :key #'trace-policy)))
+           (format s "Deciding rule: ~A cannot compare a value that is not a number, on resource ~S; the layer forbids.~%"
+                   (policy-rule-id rule) (decision-resource decision)))
           (rule
            (format s "Deciding rule: ~A (~A) on resource ~S.~%"
                    (policy-rule-id rule) (%effect-text (policy-rule-effect rule))
@@ -101,6 +104,9 @@ return NIL; else return the string."
 ;;;   (OP (REL ARG...) N) holds           (a comparison; its premise is the
 ;;;                                       context fact, then check (OP V N))
 ;;;   no context fact satisfies (OP (REL ARG...) N)   (a negated comparison)
+;;;   rule ID cannot compare (OP (REL ARG...) N) on resource "R": the value
+;;;                                       is not a number   (a layer that
+;;;                                       forbids for it, in place of "applies")
 ;;;   request action "A" / request resource "R" / host suffix "S" of "R"
 ;;;   check (BUILTIN ARG...)              (glob, prefix, comparisons)
 ;;;   no rule decided; default ID (EFFECT) applies
@@ -124,10 +130,13 @@ return NIL; else return the string."
   (let ((c (%node-condition policy i n)))
     (if c (%render-condition c) "?")))
 
-(defun %cmp-text (policy i n)
+(defun %node-comparison (policy i n)
   "The comparison of node N, without the negation pushed onto it."
   (let ((c (%node-condition policy i n)))
-    (%render-condition (if (eq (first c) :not) (second c) c))))
+    (if (eq (first c) :not) (second c) c)))
+
+(defun %cmp-text (policy i n)
+  (%render-condition (%node-comparison policy i n)))
 
 (defun %pattern-text (pattern)
   (format nil "~S" pattern))
@@ -152,7 +161,11 @@ return NIL; else return the string."
                               (%rule-label policy i) (%node-text policy i 0))
                       (format nil "~A holds" (%node-text policy i n)))))
         (%cmp (format nil "~A holds" (%cmp-text policy (second fact) (third fact))))
+        (%bad (destructuring-bind (i n p) (rest fact)
+                (format nil "rule ~A cannot compare ~A on resource ~S: the value is not a number"
+                        (%rule-label policy i) (%cmp-text policy i n) (res p))))
         (%ctx (format nil "context fact ~A" (%render-condition (rest fact))))
+        (%not-number (format nil "~A is not a number" (%value-text (second fact))))
         (%req-action (format nil "request action ~S" (second fact)))
         (%req-resource (format nil "request resource ~S" (third fact)))
         (%req-path (format nil "path ~S of ~S" (third fact) (res (second fact))))

@@ -15,8 +15,8 @@
                                     (req "submit" "job"
                                          (and count `((in-progress client ,count))))))
                (format nil "~A in progress → ~S" count expected)))
-  (testing "a non-integer value never compares"
-    (ok (eq :permit (effect (per-client) (req "submit" "job" '((in-progress client "5")))))))
+  (testing "a value that is not a number forbids (#30)"
+    (ok (eq :forbid (effect (per-client) (req "submit" "job" '((in-progress client "5")))))))
   (testing "another client's count does not count"
     (ok (eq :permit (effect (per-client) (req "submit" "job" '((in-progress other 5))))))))
 

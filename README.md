@@ -6,6 +6,13 @@ Design: [cl-stack/docs/capabilities/logic.md](https://github.com/egao1980/cl-sta
 
 ## Changes
 
+### 0.9.0
+
+- **Changed decision (#30).** A comparison that meets a present fact whose value is not a number makes the layer decide `:forbid`. Before, the rule was skipped, so `(forbid :id "too-risky" :when (>= (risk) 80))` let `((risk "high"))` and `((risk "90"))` through.
+- The same for `permit`, `ask` and `forbid` rules, both combining modes, and inside `not` / `and` / `or`. Only rules whose action and resource match the request count. An absent fact stays an ordinary non-match.
+- `decision-rule` is the first such rule; `decision-feedback` names the rule and the fact, never the value. `policy-explain` and `policy-proof-text` say it too.
+- `policy-to-lisp` code decides the same. Regenerate committed code.
+
 ### 0.8.1
 
 - The `policy-to-lisp` form holds no character objects (#28). 0.8.0 had `#\?`, which SBCL prints as `#\QUESTION_MARK` under `with-standard-io-syntax`; committed generated files are again plain portable text.
