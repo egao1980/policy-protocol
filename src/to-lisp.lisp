@@ -9,7 +9,9 @@
 ;;; any action and resources (model.lisp: NAMES, CONDITIONS, LAYERS).
 ;;;
 ;;; Shape: CONTEXT is normalised once (symbols and strings downcased,
-;;; floats exact by RATIONAL), then each layer is one COND whose clause order
+;;; floats exact by RATIONAL), then each layer is one COND. Its first clauses
+;;; forbid when a rule compares a fact whose value is no number (#30, policy
+;;; order). The order of the others
 ;;; is the combining mode (:FORBID-OVERRIDES: forbids, asks, permits, each in
 ;;; policy order; :LAST-MATCH: rules reversed), the last clause the default.
 ;;; Layers fold outer first: an inner :ASK / :FORBID replaces the running
@@ -70,6 +72,17 @@
           %body%))))
   "The generated DEFUN. Symbols of this package other than the two
 placeholders are locals, re-interned by name in the function name's package.")
+
+(defparameter +to-lisp-comparing-body+
+  '(flet ((not-number-p (prefix)
+                        (some (lambda (fact)
+                                (and (= (length fact) (1+ (length prefix)))
+                                     (equal prefix (butlast fact))
+                                     (not (rationalp (car (last fact))))))
+                              facts)))
+    %body%)
+  "Around the body when some rule compares (#30); a policy without comparisons
+keeps the plain template, so its committed form does not change.")
 
 (defun %to-lisp-name-p (x)
   (and x (symbolp x)
@@ -133,6 +146,15 @@ the subset: layers outer first, rules in order, then scoped defaults."
         (list 'values (first entry) (and (third entry) (policy-rule-id (third entry))))
         (list 'values :no-decision nil))))
 
+(defun %lisp-bad-value-clauses (layer)
+  "COND clauses, policy order: a rule that compares a fact whose value is no
+number forbids (#30)."
+  (loop for r in (policy-rules layer)
+        for atoms = (%condition-compared (%rule-canonical-condition r))
+        when atoms
+          collect (list (cons 'or (mapcar (lambda (a) (list 'not-number-p (list 'quote a))) atoms))
+                        (list 'values :forbid (policy-rule-id r)))))
+
 (defun %lisp-layer (layer)
   "One COND giving LAYER's (values EFFECT ID)."
   (let ((ordered (if (eq (policy-combining layer) :last-match)
@@ -147,7 +169,7 @@ the subset: layers outer first, rules in order, then scoped defaults."
           (return))))
     (unless (and clauses (eq (first (first clauses)) t))
       (push (list t (%lisp-default layer)) clauses))
-    (cons 'cond (reverse clauses))))
+    (cons 'cond (append (%lisp-bad-value-clauses layer) (reverse clauses)))))
 
 (defun %lisp-layers (layers)
   (cond ((null layers) (list 'values :no-decision nil))
@@ -204,4 +226,8 @@ A rule or default outside the subset signals POLICY-COMPILE-UNSUPPORTED."
               "a non-NIL symbol with a home package other than KEYWORD and COMMON-LISP")
   (let ((layers (%to-lisp-layers policy)))
     (%check-compilable layers)
-    (%to-lisp-localize +to-lisp-template+ function-name (%lisp-layers layers))))
+    (let ((body (%lisp-layers layers)))
+      (%to-lisp-localize +to-lisp-template+ function-name
+                         (if (some #'%compares-p layers)
+                             (subst body '%body% +to-lisp-comparing-body+)
+                             body)))))
